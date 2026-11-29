@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, desktopCapturer, session, shell, safeStorage, clipboard, globalShortcut, Menu, Tray, nativeImage, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, session, shell, safeStorage, clipboard, globalShortcut, Menu, Tray, nativeImage, protocol, net } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
@@ -249,12 +249,17 @@ async function setup() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
-  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
-    if (request.frame !== win.webContents.mainFrame || request.frame.url !== page || !request.audioRequested) return callback({});
-    try {
-      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-      callback(sources.length ? { video: sources[0], audio: 'loopback' } : {});
-    } catch { callback({}); }
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    const frame = request.frame;
+    if (!frame || win.isDestroyed() || frame !== win.webContents.mainFrame || frame.url !== page) {
+      callback({});
+      return;
+    }
+    // Chromium requires a video source for getDisplayMedia. Use Sonat's own
+    // frame so system audio does not depend on enumerating the user's displays.
+    const streams = { video: frame };
+    if (request.audioRequested) streams.audio = 'loopback';
+    callback(streams);
   });
   win.on('blur', () => setCapture(false));
   win.on('close', event => {

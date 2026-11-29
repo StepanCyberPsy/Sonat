@@ -383,14 +383,16 @@ async function start({ offerId } = {}) {
   controls('starting');
   status('Подключаю звук…');
   const call = offerId ? true : mode() === 'call';
+  let input = call ? 'звук компьютера' : 'микрофон';
   try {
     // Begin capture in the click's user activation, without awaiting the IPC acknowledgement.
     // A failed/stale acknowledgement is checked before creating any recording on disk.
     const acceptance = offerId ? Promise.resolve(api.acceptCall(offerId)).then(
       accepted => ({ accepted }), error => ({ error })) : null;
     if (call) {
-      const system = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: { frameRate: 1 }, systemAudio: 'include' });
+      const system = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true, systemAudio: 'include', selfBrowserSurface: 'include' });
       s.streams.push(system);
+      for (const t of system.getVideoTracks()) t.stop();
       if (acceptance) {
         const result = await acceptance;
         if (result.error) throw result.error;
@@ -398,10 +400,11 @@ async function start({ offerId } = {}) {
         if (callOffer?.id === offerId) { callOffer = null; showCallOffer(); }
       }
       if (system.getAudioTracks()[0]?.readyState !== 'live') throw new Error('Включите для Sonat запись системного звука в настройках macOS.');
-      for (const t of system.getVideoTracks()) t.stop();
     }
+    input = 'микрофон';
     const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: call, noiseSuppression: true } });
     s.streams.push(mic);
+    input = null;
     s.ctx = new AudioContext({ sampleRate: 16000 });
     await s.ctx.audioWorklet.addModule('worklet.js');
     s.node = new AudioWorkletNode(s.ctx, 'pcm-recorder', { channelCount: 1, channelCountMode: 'explicit' });
@@ -439,7 +442,12 @@ async function start({ offerId } = {}) {
     if (s.id) { await s.writes; await api.stop(s.id); }
     live = null;
     controls('idle');
-    if (e.name === 'NotAllowedError') throw new Error('Доступ отклонён. Разрешите Sonat микрофон и, для звонка, запись экрана и системного звука в настройках конфиденциальности macOS.');
+    if (input && e.name === 'NotAllowedError')
+      throw new Error('Доступ отклонён. Проверьте разрешение Sonat на ' + input + ' в настройках macOS.');
+    if (input && (e.name === 'OverconstrainedError' || /invalid capture constraints/i.test(e.message)))
+      throw new Error('Не удалось подключить ' + input + '. macOS отклонила параметры захвата.');
+    if (input && (e.name === 'NotFoundError' || e.name === 'NotReadableError'))
+      throw new Error('Не удалось подключить ' + input + '. Проверьте выбранное устройство в настройках звука macOS.');
     throw e;
   }
 }
