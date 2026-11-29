@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const renderer = fs.readFileSync(path.join(__dirname,'../app/renderer.js'),'utf8');
 
-async function studio(mode, { systemAllowed = true, automatic = false, start = true, overrides = {} } = {}) {
+async function studio(mode, { systemAllowed = true, micError, missingLoopback = false, automatic = false, start = true, overrides = {} } = {}) {
   const elements = new Map();
   const calls = [];
   const streams = [];
@@ -57,12 +57,17 @@ async function studio(mode, { systemAllowed = true, automatic = false, start = t
   };
   Object.assign(api, overrides);
   const devices = {
-    async getDisplayMedia() {
+    async getDisplayMedia(options) {
+      assert.equal(options.video, true);
+      assert.equal(options.audio, true);
+      assert.equal(options.systemAudio, 'include');
       calls.push('display');
       if (!systemAllowed) throw Object.assign(new Error(), {name:'NotAllowedError'});
-      return source('desktop');
+      const stream = source('desktop');
+      if (missingLoopback) stream.getAudioTracks = () => [];
+      return stream;
     },
-    async getUserMedia() { calls.push('input'); return source('microphone'); }
+    async getUserMedia() { calls.push('input'); if (micError) throw micError; return source('microphone'); }
   };
   const callRadio = { set checked(value) { if (value) mode = 'call'; } };
   const document = { getElementById: element, querySelector: selector => selector.includes('value=call') ? callRadio : ({value:mode}), createElement: () => element(Symbol()) };
@@ -302,4 +307,19 @@ test('a call-end event flushes once, then allows editing the suggested name befo
   s.element('nameForm').onsubmit({preventDefault(){}});
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(s.element('status').textContent,/Результат.txt/);
+});
+
+
+test('a call without system audio stops capture before creating a recording', async () => {
+  const s = await studio('call', {missingLoopback:true});
+  assert.deepEqual(s.calls,['display']);
+  assert.equal(s.streams[0].getVideoTracks()[0].ended,true);
+  assert.match(s.element('status').textContent,/системного звука/);
+});
+
+test('a microphone constraints failure identifies the input and releases the system stream', async () => {
+  const s = await studio('call', {micError:new Error('Invalid capture constraints')});
+  assert.deepEqual(s.calls,['display','input']);
+  assert.equal(s.streams[0].getAudioTracks()[0].readyState,'ended');
+  assert.match(s.element('status').textContent,/подключить микрофон/);
 });

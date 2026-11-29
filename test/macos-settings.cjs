@@ -25,6 +25,19 @@ async function main() {
       })()` } }));
     const answer = await response;
     assert.deepEqual(answer.result?.result?.value, ['правый ⌥ + правый ⇧', '✓ Сочетание сохранено: правый ⌥ + правый ⇧']);
+    // Exercise the actual Electron frame selection without requiring system-audio
+    // consent on the unattended runner. Physical loopback is checked on the Mac.
+    const captured = new Promise(resolve => { socket.onmessage = event => resolve(JSON.parse(event.data)); });
+    socket.send(JSON.stringify({ id: 2, method: 'Runtime.evaluate', params: {
+      userGesture: true, awaitPromise: true, returnByValue: true, timeout: 10000,
+      expression: `(async () => {
+        const stream = await navigator.mediaDevices.getDisplayMedia({video:true, audio:false, selfBrowserSurface:'include'});
+        try { return stream.getVideoTracks()[0]?.readyState; }
+        finally { stream.getTracks().forEach(t => t.stop()); }
+      })()`
+    } }));
+    const capture = await captured;
+    assert.equal(capture.result?.result?.value, 'live', JSON.stringify(capture));
     const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
     assert.equal(settings.shortcut, 'AltRight+ShiftRight');
   } finally { socket.close(); }

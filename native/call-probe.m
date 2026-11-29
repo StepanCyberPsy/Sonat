@@ -152,6 +152,7 @@ static NSString *MeetingTopic(NSString *title, NSString *service) {
 }
 
 static NSArray *Meetings(NSArray<NSRunningApplication *> *running) {
+    if (!CGPreflightScreenCaptureAccess()) return @[];
     NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     NSMutableArray *meetings = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
