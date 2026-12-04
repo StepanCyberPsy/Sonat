@@ -17,7 +17,7 @@
 <div class="meters"><label>Микрофон <meter id="mic" min="0" max="1" value="0"></meter></label><label id="systemLabel">Звук компьютера <meter id="system" min="0" max="1" value="0"></meter></label></div></div>
 <div class="actions"><button id="record" class="primary">Начать запись</button><kbd id="keyHint" aria-label="Горячая клавиша"></kbd></div>
 <p id="status" role="status">Выберите папку для расшифровок.</p></section>
-<section class="card"><div class="sectionHead"><h2>Папка записей</h2><button id="show" hidden>Открыть в Finder</button></div>
+<section class="card"><div class="sectionHead"><h2>Основная папка записей</h2><button id="show" hidden>Открыть в Finder</button></div>
 <p id="path">Папка ещё не выбрана</p><p class="muted" id="storageHint">Здесь будут тексты и подпапка с аудио.</p><button id="folder">Выбрать папку</button></section>
 <section class="card" id="review" hidden><h2 id="partTitle">Расшифровка в ChatGPT</h2><p id="partInfo"></p>
 <p>Прикрепите WAV в чате ChatGPT и вставьте сюда ответ.</p>
@@ -41,6 +41,8 @@
 <dialog id="namePanel" aria-labelledby="nameHeading"><form id="nameForm">
 <h2 id="nameHeading">Как назвать запись?</h2><label for="recordingName">Название</label>
 <input id="recordingName" type="text" maxlength="100" placeholder="Например, Планирование недели" autocomplete="off">
-<p id="nameHint" class="muted" role="status"></p><div class="row"><button class="primary" type="submit">Сохранить</button>
-<button type="button" id="keepName">Оставить предложенное</button></div></form></dialog>
+<div class="sectionHead"><label for="recordingFolder">Папка этой записи</label><button type="button" id="chooseRecordingFolder">Выбрать папку…</button></div>
+<output id="recordingFolder" aria-live="polite"></output>
+<p id="nameHint" class="muted" role="status"></p><div class="row"><button id="saveRecording" class="primary" type="submit">Сохранить</button>
+<button type="button" id="keepName">Оставить как есть</button></div></form></dialog>
 <script src="renderer.js"></script></body></html>

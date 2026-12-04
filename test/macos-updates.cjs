@@ -5,6 +5,7 @@ const os = require('node:os');
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const { version } = require('../package.json');
+const { Recording } = require('../app/recordings.cjs');
 (async () => {
   if (process.env.SONAT_TEST_REAL_UPDATE !== '1') return;
   if (process.platform !== 'darwin') throw Error('macOS required');
@@ -34,6 +35,14 @@ const { version } = require('../package.json');
     assert.equal((await fs.readdir(temporary)).filter(name => name.endsWith('.sonat-backup')).length, 1);
     assert.equal((await fs.readdir(temporary)).some(name => name.startsWith('.sonat-update-')), false);
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]);
+    const folder = path.join(temporary, 'Основная');
+    const target = path.join(temporary, 'Папка встречи');
+    await fs.mkdir(folder);
+    const sample = await Recording.create(target, 'call');
+    await sample.append(Buffer.alloc(320)); await sample.finish();
+    await fs.writeFile(path.join(profile, 'settings.json'), JSON.stringify({
+      folder, pendingLocations: [{ id: sample.id, folder: target }]
+    }));
     let output = '';
     processHandle = spawn(executable, [`--user-data-dir=${profile}`, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], { stdio: ['ignore', 'pipe', 'pipe'] });
     processHandle.stdout.on('data', chunk => { output += chunk; });
@@ -44,7 +53,7 @@ const { version } = require('../package.json');
         const port = (await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
         const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
         if (pages.some(page => page.url === 'sonat://studio/index.html' && page.title === 'Sonat')) {
-          execFileSync(process.execPath, ['test/macos-settings.cjs', port, path.join(profile, 'settings.json')], { stdio: 'inherit' });
+          execFileSync(process.execPath, ['test/macos-settings.cjs', port, path.join(profile, 'settings.json'), '--resume-recording'], { stdio: 'inherit' });
           console.log('PASS: verified archive, atomic replacement, previous version retained, settings preserved, updated app launched at original path');
           return;
         }

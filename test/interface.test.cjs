@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const renderer = fs.readFileSync(path.join(__dirname,'../app/renderer.js'),'utf8');
 
-async function studio(mode, { systemAllowed = true, micError, missingLoopback = false, automatic = false, start = true, overrides = {} } = {}) {
+async function studio(mode, { systemAllowed = true, micError, missingLoopback = false, automatic = false, start = true, overrides = {}, timers = { setTimeout, clearTimeout } } = {}) {
   const elements = new Map();
   const calls = [];
   const streams = [];
@@ -73,7 +73,7 @@ async function studio(mode, { systemAllowed = true, micError, missingLoopback = 
   const document = { getElementById: element, querySelector: selector => selector.includes('value=call') ? callRadio : ({value:mode}), createElement: () => element(Symbol()) };
   vm.runInNewContext(renderer,{ document, window:{sonat:api}, navigator:{mediaDevices:devices}, AudioContext:Context,
     MediaStream:class { constructor(tracks) { this.tracks = tracks; } }, AudioWorkletNode:Worklet,
-    setTimeout, clearTimeout, setInterval, clearInterval, Uint8Array });
+    ...timers, setInterval, clearInterval, Uint8Array });
   await new Promise(resolve => setImmediate(resolve));
   if (start) await element('record').onclick();
   async function stopAndKeepName() {
@@ -322,4 +322,56 @@ test('a microphone constraints failure identifies the input and releases the sys
   assert.deepEqual(s.calls,['display','input']);
   assert.equal(s.streams[0].getAudioTracks()[0].readyState,'ended');
   assert.match(s.element('status').textContent,/подключить микрофон/);
+});
+
+test('the post-call picker pauses automatic saving, preserves edits on cancel and uses the selected folder', async () => {
+  let autoSave, pick;
+  const saved = [];
+  const s = await studio('call', { automatic: true, timers: {
+    setTimeout(fn, delay) { if (delay === 20000) { autoSave = fn; return fn; } return setTimeout(fn, delay); },
+    clearTimeout(timer) { if (timer === autoSave) autoSave = null; else clearTimeout(timer); }
+  }, overrides: {
+    stop: async () => ({ title: 'Встреча' }),
+    recordingFolder: () => new Promise(resolve => { pick = resolve; }),
+    nameRecording: async (id, title, folder, target) => { saved.push([id, title, folder, target]); return 'named'; },
+    transcribe: async (id, folder) => { saved.push([id, folder]); return { file: 'Встреча.txt' }; }
+  }});
+  const el = s.element;
+  const stopping = el('record').onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof autoSave, 'function');
+  assert.equal(el('recordingFolder').textContent, '/test');
+  const first = el('chooseRecordingFolder').onclick();
+  assert.equal(autoSave, null);
+  await el('nameForm').onsubmit({ preventDefault() {} });
+  assert.equal(saved.length, 0);
+  pick('/Клиенты/Проект'); await first;
+  el('recordingName').value = 'План'; el('recordingName').oninput();
+  const second = el('chooseRecordingFolder').onclick();
+  pick(null); await second;
+  assert.equal(el('recordingFolder').textContent, '/Клиенты/Проект');
+  assert.equal(el('recordingName').value, 'План');
+  assert.ok(el('namePanel').open);
+  await el('nameForm').onsubmit({ preventDefault() {} });
+  await stopping;
+  assert.deepEqual(saved, [['id', 'План', '/test', '/Клиенты/Проект'], ['named', '/Клиенты/Проект']]);
+  assert.equal(el('path').textContent, '/test');
+});
+
+test('a failed move leaves the dialog open and lets manual transcription continue at the original path', async () => {
+  const s = await studio('mic', { overrides: {
+    recordingFolder: async () => '/other',
+    nameRecording: async () => { throw Error('Диск заполнен.'); },
+    nextPart: async (id, folder) => { assert.equal(id, 'id'); assert.equal(folder, '/test'); return { name: 'part-000001.wav', index: 1, total: 1 }; }
+  }});
+  const el = s.element;
+  const stopping = el('record').onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  await el('chooseRecordingFolder').onclick();
+  await el('nameForm').onsubmit({ preventDefault() {} });
+  assert.ok(el('namePanel').open);
+  assert.match(el('nameHint').textContent, /Диск заполнен/);
+  await el('keepName').onclick();
+  await stopping;
+  assert.equal(el('review').hidden, false);
 });

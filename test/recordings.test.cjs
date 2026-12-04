@@ -3,10 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { Recording, nextPart, pending, savePart, PART_BYTES, RATE } = require('../app/recordings.cjs');
+const { Recording, nameRecording, nextPart, pending, pendingRecordings, savePart, sessionDir, PART_BYTES, RATE } = require('../app/recordings.cjs');
 
 async function session(t, mode = 'mic') {
-  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'sonat-test-'));
+  const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sonat-test-')));
   t.after(() => fs.rm(folder, { recursive: true, force: true }));
   return { folder, r: await Recording.create(folder, mode) };
 }
@@ -81,4 +81,65 @@ test('named folders survive restart, resume and publish a recognizable transcrip
   const {file} = await savePart(folder, changed, name, 'Обсуждение');
   assert.ok(file.startsWith('План команды — '));
   assert.equal(await fs.readFile(path.join(folder,file),'utf8'), 'Обсуждение\n');
+});
+
+test('a per-recording folder keeps WAVs, part progress and the final text together after restart', async t => {
+  const { folder, r } = await session(t, 'call');
+  const target = path.join(folder, 'Проект А');
+  await fs.mkdir(target);
+  await r.append(Buffer.alloc(PART_BYTES + 32)); await r.finish();
+  await savePart(folder, r.id, 'part-000001.wav', 'Начало');
+  const savedLocations = [];
+  const named = await nameRecording(folder, r.id, 'План встречи', target, async id => {
+    savedLocations.push({ id, folder: target });
+  });
+  const locations = JSON.parse(JSON.stringify(savedLocations));
+  assert.deepEqual(await pendingRecordings(folder, locations), [{ id: named, folder: target }]);
+  assert.deepEqual(await pending(folder), []);
+  assert.equal((await fs.stat(path.join(sessionDir(target, named), 'part-000002.wav'))).size, 76);
+  const part = await nextPart(target, named);
+  assert.equal(part.index, 2);
+  const { file } = await savePart(target, named, part.name, 'Конец');
+  assert.equal(await fs.readFile(path.join(target, file), 'utf8'), 'Начало\n\nКонец\n');
+  assert.deepEqual(await pendingRecordings(folder, locations), []);
+  assert.ok(!(await fs.readdir(folder)).includes(file));
+});
+
+test('failed destination, nested folder and collision preserve both the source and existing target', async t => {
+  const { folder, r } = await session(t);
+  await r.append(Buffer.alloc(32)); await r.finish();
+  const target = path.join(folder, 'Встречи');
+  await fs.mkdir(target);
+  const named = r.id + ' — Совещание';
+  const dest = sessionDir(target, named);
+  await assert.rejects(nameRecording(folder, r.id, '', r.dir), /за пределами/);
+  await assert.rejects(nameRecording(folder, r.id, 'Совещание', target, async () => { throw Error('Диск заполнен'); }), /заполнен/);
+  await assert.rejects(fs.stat(dest), { code: 'ENOENT' });
+  await fs.mkdir(dest); await fs.writeFile(path.join(dest, 'мои заметки'), 'важно');
+  await assert.rejects(nameRecording(folder, r.id, 'Совещание', target), /существует/);
+  assert.equal(await fs.readFile(path.join(dest, 'мои заметки'), 'utf8'), 'важно');
+  assert.deepEqual(await pending(folder), [r.id]);
+});
+
+test('cross-volume move with an empty title stages audio before retiring the source', async t => {
+  const { folder, r } = await session(t);
+  const target = path.join(folder, 'Другая папка');
+  await fs.mkdir(target);
+  await r.append(Buffer.alloc(128, 3)); await r.finish();
+  const wav = 'part-000001.wav';
+  const original = await fs.readFile(path.join(r.dir, wav));
+  const dest = sessionDir(target, r.id);
+  const rename = fs.rename.bind(fs);
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (from === r.dir && to === dest) throw Object.assign(Error('different volumes'), { code: 'EXDEV' });
+    return rename(from, to);
+  });
+  const failure = t.mock.method(fs, 'cp', async () => { throw Object.assign(Error('full'), { code: 'ENOSPC' }); });
+  await assert.rejects(nameRecording(folder, r.id, '', target), { code: 'ENOSPC' });
+  assert.deepEqual(await fs.readFile(path.join(r.dir, wav)), original);
+  assert.deepEqual(await fs.readdir(path.dirname(dest)), []);
+  failure.mock.restore();
+  assert.equal(await nameRecording(folder, r.id, '', target), r.id);
+  assert.deepEqual(await fs.readFile(path.join(dest, wav)), original);
+  assert.deepEqual(await fs.readdir(path.dirname(r.dir)), []);
 });
