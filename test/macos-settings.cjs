@@ -1,6 +1,7 @@
 // Run against the isolated app instance opened by the macOS installer workflow.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const path = require('node:path');
 async function main() {
   const [, , port, settingsPath] = process.argv;
   const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
@@ -38,8 +39,25 @@ async function main() {
     } }));
     const capture = await captured;
     assert.equal(capture.result?.result?.value, 'live', JSON.stringify(capture));
+    if (process.argv.includes('--resume-recording')) {
+      const resumed = new Promise(resolve => { socket.onmessage = event => resolve(JSON.parse(event.data)); });
+      socket.send(JSON.stringify({ id: 3, method: 'Runtime.evaluate', params: {
+        awaitPromise: true, returnByValue: true, expression: `(async () => {
+          const api = window.sonat;
+          const { pending: [recording] } = await api.info();
+          const { id, folder } = recording;
+          const { name } = await api.nextPart(id, folder);
+          const { file } = await api.savePart(id, name, 'Проверка папки', folder);
+          return { folder, file, remaining: (await api.info()).pending.length };
+        })()`
+      } }));
+      const result = (await resumed).result?.result?.value;
+      assert.equal(result?.remaining, 0);
+      assert.equal(await fs.readFile(path.join(result.folder, result.file), 'utf8'), 'Проверка папки\n');
+    }
     const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
     assert.equal(settings.shortcut, 'AltRight+ShiftRight');
+    if (process.argv.includes('--resume-recording')) assert.deepEqual(settings.pendingLocations, []);
   } finally { socket.close(); }
 }
 if (process.argv[2]) main().catch(e => { console.error(e); process.exitCode = 1; });

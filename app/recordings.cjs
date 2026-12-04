@@ -25,17 +25,53 @@ function validSession(id) {
   const title = id.slice(split + 3);
   return basePattern.test(id.slice(0, split)) && !!title && cleanTitle(title) === title.normalize('NFC');
 }
-async function nameRecording(folder, id, value) {
+async function nameRecording(folder, id, value, targetFolder = folder, remember = async () => {}) {
   const dir = sessionDir(folder, id);
   const title = cleanTitle(value);
-  if (!title) throw Error('Введите название с буквами или цифрами либо оставьте дату.');
-  const base = id.split(' — ')[0];
-  const next = base + ' — ' + title;
-  if (id === next) return id;
+  if (value?.trim() && !title) throw Error('Введите название с буквами или цифрами либо оставьте дату.');
+  const next = title ? id.split(' — ')[0] + ' — ' + title : id;
+  if (targetFolder === folder && next === id) return id;
   if (await exists(path.join(dir, 'finished.json'))) throw Error('Текст этой записи уже сохранён.');
-  const destination = sessionDir(folder, next);
-  if (await exists(destination)) throw Error('Папка с таким названием уже существует.');
-  await fs.rename(dir, destination);
+  if (!(await fs.lstat(dir)).isDirectory()) throw Error('Папка записи недоступна.');
+  const source = await fs.realpath(dir);
+  const targetRoot = await fs.realpath(targetFolder);
+  const insideSource = candidate => candidate === source || candidate.startsWith(source + path.sep);
+  if (insideSource(targetRoot)) throw Error('Выберите папку за пределами самой записи.');
+  const targetArchive = path.join(targetRoot, archive);
+  await fs.mkdir(targetArchive, { recursive: true, mode: 0o700 });
+  const parent = await fs.realpath(targetArchive);
+  if (insideSource(parent)) throw Error('Выберите папку за пределами самой записи.');
+  const destination = path.join(parent, next);
+  if (source === destination) { await remember(next); return next; }
+  // Reserve the name exclusively, including on a case-insensitive Mac volume.
+  try { await fs.mkdir(destination, { mode: 0o700 }); }
+  catch (e) { if (e.code === 'EEXIST') throw Error('Папка с таким названием уже существует.'); throw e; }
+  try {
+    await remember(next);
+    try { await fs.rename(dir, destination); }
+    catch (e) {
+      if (e.code !== 'EXDEV') throw e;
+      const stage = await fs.mkdtemp(path.join(parent, '.sonat-copy-'));
+      const copy = path.join(stage, 'recording');
+      try {
+        await fs.cp(dir, copy, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+        await fs.rename(copy, destination);
+      } finally { await fs.rm(stage, { recursive: true, force: true }); }
+      // Publish the complete copy before retiring the original.
+      const retired = path.join(path.dirname(dir), '.sonat-moved-' + randomUUID());
+      try { await fs.rename(dir, retired); }
+      catch {
+        // The source is still intact (for example a read-only volume).
+        // Undo the just-published copy so the user can retry from the original.
+        await fs.rm(destination, { recursive: true });
+        throw Error('Не удалось перенести исходную запись. Проверьте доступ к её папке.');
+      }
+      await fs.rm(retired, { recursive: true, force: true }).catch(() => {});
+    }
+  } catch (e) {
+    await fs.rmdir(destination).catch(() => {}); // Only an empty reservation.
+    throw e;
+  }
   return next;
 }
 
@@ -126,6 +162,23 @@ async function pending(folder) {
   return result.sort().reverse();
 }
 
+// Additional locations contain only sessions explicitly moved in the save dialog.
+async function pendingRecordings(folder, locations = []) {
+  const records = folder ? (await pending(folder)).map(id => ({ id, folder })) : [];
+  for (const item of locations) {
+    if (item.folder === folder) continue;
+    const dir = sessionDir(item.folder, item.id);
+    try {
+      const names = await fs.readdir(dir);
+      if (!names.includes('finished.json') && names.some(name => partPattern.test(name))) records.push(item);
+    } catch (e) {
+      // A disconnected or unavailable volume must not block other recordings.
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ESTALE', 'ENOTCONN'].includes(e.code)) throw e;
+    }
+  }
+  return records.sort((a, b) => b.id.localeCompare(a.id));
+}
+
 async function saveJSON(file, data) {
   const temp = file + '.' + randomUUID() + '.tmp';
   await fs.writeFile(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600 });
@@ -196,4 +249,4 @@ async function savePart(folder, id, name, text) {
   await saveJSON(cache, { text: text.trim() });
   return nextPart(folder, id);
 }
-module.exports = { Recording, nameRecording, cleanTitle, pending, nextPart, savePart, sessionDir, saveJSON, PART_BYTES, RATE };
+module.exports = { Recording, nameRecording, cleanTitle, pending, pendingRecordings, nextPart, savePart, sessionDir, saveJSON, PART_BYTES, RATE };

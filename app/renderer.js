@@ -46,18 +46,18 @@ async function refresh() {
   callOffer = prefs.callOffer || null;
   showCallOffer();
   $('list').replaceChildren();
-  for (const id of prefs.pending) {
+  for (const { id, folder } of prefs.pending) {
     const li = document.createElement('li');
     const button = document.createElement('button');
     button.textContent = 'Расшифровать';
-    button.onclick = () => guarded(() => review(id));
+    button.onclick = () => guarded(() => review(id, folder));
     const split = id.indexOf(' — ');
     const base = split < 0 ? id : id.slice(0, split);
     const date = base.replace(/^Sonat /, '').slice(0,-9);
     const rename = document.createElement('button');
-    rename.textContent = 'Назвать';
+    rename.textContent = 'Название и папка';
     rename.onclick = () => guarded(async () => {
-      try { await chooseName(id, split < 0 ? '' : id.slice(split + 3), false, true); }
+      try { await chooseName(id, folder, split < 0 ? '' : id.slice(split + 3), false, true); }
       finally { controls('idle'); await refresh(); }
     });
     li.append(split < 0 ? date : id.slice(split + 3) + ' · ' + date, rename, button);
@@ -227,35 +227,35 @@ $('settingsPanel').onkeyup = event => {
 };
 $('folder').onclick = () => guarded(async () => { await api.folder(); await refresh(); if (prefs.folder) status('Можно начинать запись.'); });
 $('show').onclick = () => guarded(() => api.showFolder());
-function present(id, part) {
+function present(id, folder, part) {
   if (part.file) {
     reviewing = null;
     $('review').hidden = true;
     controls('idle');
-    status('Текст сохранён в выбранной папке · ' + part.file);
+    status('Текст сохранён · ' + folder + '/' + part.file);
     return;
   }
-  reviewing = { id, name: part.name };
+  reviewing = { id, folder, name: part.name };
   $('review').hidden = false;
   $('partTitle').textContent = 'Расшифровка · часть ' + part.index + ' из ' + part.total;
   $('partInfo').textContent = id + ' · ' + part.name;
   controls('review');
   status('Аудио сохранено. Откройте ChatGPT для расшифровки.');
 }
-async function review(id) {
+async function review(id, folder) {
   if (prefs.automatic) {
     controls('transcribing');
     status('Подготовка записи к отправке в OpenAI…');
-    try { present(id, await api.transcribe(id)); }
+    try { present(id, folder, await api.transcribe(id, folder)); }
     finally { controls('idle'); await refresh(); }
     return;
   }
   controls('stopping');
   let part;
-  try { part = await api.nextPart(id); }
+  try { part = await api.nextPart(id, folder); }
   catch (e) { controls('idle'); throw e; }
   $('answer').value = '';
-  present(id, part);
+  present(id, folder, part);
 }
 function apiState(text, kind = '') {
   $('apiState').textContent = text;
@@ -293,7 +293,7 @@ $('updateApp').onclick = async () => {
   finally { controls('idle'); }
 };
 api.onProgress((i, n) => status('Расшифровка в OpenAI · часть ' + i + ' из ' + n));
-$('reveal').onclick = () => guarded(() => api.revealPart(reviewing.id));
+$('reveal').onclick = () => guarded(() => api.revealPart(reviewing.id, reviewing.folder));
 $('chat').onclick = () => guarded(() => api.openChat());
 $('prompt').onclick = () => guarded(async () => {
   await api.copyPrompt();
@@ -301,12 +301,12 @@ $('prompt').onclick = () => guarded(async () => {
 });
 $('accept').onclick = () => guarded(async () => {
   if (!reviewing || $('accept').disabled) return;
-  const { id, name } = reviewing;
+  const { id, folder, name } = reviewing;
   $('accept').disabled = $('later').disabled = true;
   try {
-    const next = await api.savePart(id, name, $('answer').value);
+    const next = await api.savePart(id, name, $('answer').value, folder);
     $('answer').value = '';
-    present(id, next);
+    present(id, folder, next);
     await refresh();
   } finally { $('accept').disabled = $('later').disabled = false; }
 });
@@ -457,38 +457,62 @@ api.onCallEnded(id => {
   if (phase === 'recording') guarded(() => stop(live));
 });
 
-function chooseName(id, suggested, ended, editing = false) {
+function chooseName(id, folder, suggested, ended, editing = false) {
   controls('naming');
   const panel = $('namePanel'), field = $('recordingName'), hint = $('nameHint');
+  const picker = $('chooseRecordingFolder'), path = $('recordingFolder');
   const fallback = id.split(' — ')[0].slice(6, -9);
   field.value = suggested || '';
   field.placeholder = fallback;
-  hint.textContent = editing ? 'Это название появится у папки с аудио и файла с текстом.' : (ended ? 'Звонок завершён. ' : '') + 'Аудио сохранено. Через 20 секунд Sonat продолжит с предложенным названием.';
+  path.textContent = folder;
+  const help = 'В выбранной папке появится текст, а в подпапке «Аудио Sonat» — звук.';
+  hint.textContent = editing ? help : (ended ? 'Звонок завершён. ' : '') + 'Через 20 секунд Sonat сохранит запись с предложенным названием в указанной папке.';
   panel.showModal();
   field.focus();
   field.select();
   return new Promise(resolve => {
-    let saving = false;
-    const timer = editing ? null : setTimeout(() => save(suggested), 20000);
-    field.oninput = () => { clearTimeout(timer); hint.textContent = 'Нажмите «Сохранить», когда название будет готово.'; };
-    async function save(title) {
-      if (saving) return;
-      saving = true;
-      clearTimeout(timer);
-      try {
-        const named = title?.trim() ? await api.nameRecording(id, title) : id;
-        panel.close();
-        resolve(named);
-      } catch (e) {
-        hint.textContent = message(e);
-        $('keepName').textContent = 'Продолжить без названия';
-        $('keepName').onclick = () => save('');
-      } finally { saving = false; }
+    let busy = false, target = folder;
+    const timer = editing ? null : setTimeout(() => save(suggested, folder), 20000);
+    function setBusy(value) {
+      busy = value;
+      for (const control of [field, picker, $('saveRecording'), $('keepName')]) control.disabled = value;
     }
-    $('keepName').textContent = suggested ? 'Оставить предложенное' : 'Оставить дату';
-    $('keepName').onclick = () => save(suggested);
-    $('nameForm').onsubmit = event => { event.preventDefault(); void save(field.value); };
-    panel.oncancel = event => { event.preventDefault(); void save(suggested); };
+    function finish(named, location) {
+      panel.close();
+      resolve({ id: named, folder: location });
+    }
+    setBusy(false);
+    field.oninput = () => { clearTimeout(timer); hint.textContent = help; };
+    picker.onclick = async () => {
+      if (busy) return;
+      clearTimeout(timer);
+      setBusy(true);
+      try {
+        const picked = await api.recordingFolder(id, folder);
+        if (picked) target = picked;
+        path.textContent = target;
+        hint.textContent = help;
+      } catch (e) { hint.textContent = message(e); }
+      finally { setBusy(false); picker.focus(); }
+    };
+    async function save(title, location) {
+      if (busy) return;
+      clearTimeout(timer);
+      setBusy(true);
+      try {
+        hint.textContent = 'Сохраняю запись…';
+        const named = await api.nameRecording(id, title, folder, location);
+        finish(named, location);
+      } catch (e) {
+        hint.textContent = 'Не удалось сохранить изменения. ' + message(e) + ' Исходная запись доступна в ' + folder;
+        $('keepName').textContent = 'Оставить исходную запись';
+        $('keepName').onclick = () => { if (!busy) finish(id, folder); };
+      } finally { setBusy(false); }
+    }
+    $('keepName').textContent = editing ? 'Отмена' : 'Оставить как есть';
+    $('keepName').onclick = () => save(suggested, folder);
+    $('nameForm').onsubmit = event => { event.preventDefault(); return save(field.value, target); };
+    panel.oncancel = event => { event.preventDefault(); $('keepName').onclick(); };
   });
 }
 
@@ -507,15 +531,17 @@ async function stop(s) {
     await release(s);
     await s.writes;
     saved = await api.stop(s.id);
+  } catch (error) {
+    controls('idle');
+    throw error;
   } finally {
     live = null;
     $('mic').value = $('system').value = 0;
-    controls('idle');
-    await refresh();
+    if (phase === 'idle') await refresh();
   }
-  const id = await chooseName(s.id, saved?.title || '', s.callEnded);
+  const recording = await chooseName(s.id, prefs.folder, saved?.title || '', s.callEnded);
   if (s.fault) { controls('idle'); await refresh(); status(s.fault + ' Доступная часть записи сохранена.'); return; }
-  try { await review(id); } finally { await refresh(); }
+  try { await review(recording.id, recording.folder); } finally { await refresh(); }
 }
 $('record').onclick = () => guarded(async () => {
   if (phase === 'recording') return stop(live);

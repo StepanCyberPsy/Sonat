@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, session, shell, safeStorage, clipbo
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
-const { Recording, pending, nextPart, savePart, sessionDir, nameRecording, cleanTitle, saveJSON } = require('./recordings.cjs');
+const { Recording, pendingRecordings, nextPart, savePart, sessionDir, nameRecording, cleanTitle, saveJSON } = require('./recordings.cjs');
 
 const { transcribe, checkConnection } = require('./transcription.cjs');
 
@@ -129,7 +129,7 @@ async function setup() {
     shortcut: modifierMask(shortcut.active) && !modifierRegistry.isRegistered(shortcut.active) ? '' : shortcut.active,
     shortcutWanted: shortcut.requested,
     folder: settings.folder || '', automatic: Boolean(settings.apiKey), apiCheck: settings.apiCheck || null,
-    pending: settings.folder ? await pending(settings.folder) : []
+    pending: await pendingRecordings(settings.folder, settings.pendingLocations)
   }));
   handle('folder', () => exclusive('folder', async () => {
     const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], title: 'Папка для расшифровок' });
@@ -150,7 +150,49 @@ async function setup() {
     writeQueue = Promise.resolve();
     return active.id;
   }));
-  handle('name-recording', (id, title) => exclusive('name', () => nameRecording(settings.folder, id, title)));
+  const locations = () => settings.pendingLocations || [];
+  const matches = (item, id, folder) => item.id === id && item.folder === folder;
+  function checkLocation(id, folder) {
+    if (!folder || (folder !== settings.folder && !locations().some(item => matches(item, id, folder))))
+      throw Error('Папка этой записи недоступна.');
+    sessionDir(folder, id);
+  }
+  async function forgetLocation(id, folder) {
+    const remaining = locations().filter(item => !matches(item, id, folder));
+    if (remaining.length !== locations().length) await configure({ pendingLocations: remaining });
+  }
+  let selection;
+  handle('recording-folder', (id, folder) => exclusive('choose-destination', async () => {
+    checkLocation(id, folder);
+    const previous = selection?.id === id && selection.folder === folder ? selection.target : folder;
+    const result = await dialog.showOpenDialog(win, { title: 'Куда сохранить запись?', defaultPath: previous,
+      properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Выбрать папку' });
+    if (result.canceled || !result.filePaths.length) return null;
+    const picked = result.filePaths[0];
+    const target = await fs.realpath(picked) === await fs.realpath(folder) ? folder : picked;
+    selection = { id, folder, target };
+    return selection.target;
+  }));
+  handle('name-recording', (id, title, folder, target) => exclusive('name', async () => {
+    checkLocation(id, folder);
+    if (target !== folder && !(selection?.id === id && selection.folder === folder && selection.target === target))
+      throw Error('Выберите папку в Finder.');
+    let added;
+    let named;
+    try {
+      named = await nameRecording(folder, id, title, target, async next => {
+        if (target === settings.folder || locations().some(item => matches(item, next, target))) return;
+        await configure({ pendingLocations: [...locations(), { id: next, folder: target }] });
+        added = next;
+      });
+    } catch (error) {
+      if (added) await forgetLocation(added, target).catch(() => {});
+      throw error;
+    }
+    selection = null;
+    if (id !== named || folder !== target) await forgetLocation(id, folder).catch(() => {});
+    return named;
+  }));
   handle('samples', (id, samples) => {
     if (active?.id !== id || operation || !(samples instanceof Uint8Array) || samples.length > 65536)
       throw new Error('Некорректный блок записи.');
@@ -189,17 +231,23 @@ async function setup() {
     const encrypted = await safeStorage.encryptStringAsync(candidate);
     await configure({ apiKey: encrypted.toString('base64'), apiCheck: { ok: true, time: Date.now() } });
   }));
-  handle('transcribe', id => exclusive('transcribe', async () => {
+  async function withRecording(id, folder, action) {
+    checkLocation(id, folder);
+    const result = await action();
+    if (result.file) await forgetLocation(id, folder).catch(() => {});
+    return result;
+  }
+  handle('transcribe', (id, folder) => exclusive('transcribe', () => withRecording(id, folder, async () => {
     const key = await savedKey();
-    return transcribe(settings.folder, id, key, (i, n) => {
+    return transcribe(folder, id, key, (i, n) => {
       if (!win.isDestroyed()) win.webContents.send('progress', i, n);
     });
-  }));
-  handle('next-part', id => exclusive('prepare', () => nextPart(settings.folder, id)));
-  handle('save-part', (id, name, text) => exclusive('save', () => savePart(settings.folder, id, name, text)));
-  handle('reveal-part', id => exclusive('reveal', async () => {
-    const part = await nextPart(settings.folder, id);
-    if (part.name) shell.showItemInFolder(path.join(sessionDir(settings.folder, id), part.name));
+  })));
+  handle('next-part', (id, folder) => exclusive('prepare', () => withRecording(id, folder, () => nextPart(folder, id))));
+  handle('save-part', (id, name, text, folder) => exclusive('save', () => withRecording(id, folder, () => savePart(folder, id, name, text))));
+  handle('reveal-part', (id, folder) => exclusive('reveal', async () => {
+    const part = await withRecording(id, folder, () => nextPart(folder, id));
+    if (part.name) shell.showItemInFolder(path.join(sessionDir(folder, id), part.name));
   }));
   handle('open-chat', () => shell.openExternal('https://chatgpt.com/'));
   handle('copy-prompt', () => clipboard.writeText('Расшифруй прикреплённую аудиозапись дословно на языке разговора. Разделяй реплики абзацами. Неразборчивые места отмечай [неразборчиво]. Верни только расшифровку.'));
