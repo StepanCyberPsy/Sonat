@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source_dir="$PWD"
-sonat_version=0.8.1
+sonat_version=0.8.2
 version=45.4.1
 case "$(uname -sm)" in
   'Darwin arm64') arch=arm64; digest=d080c3b05a01bd16137f2c12ab9ebf083c577757fe846844ba325bafa8e8bdf4 ;;
@@ -15,8 +15,8 @@ if (( major < 14 || (major == 14 && minor < 2) )); then
 fi
 target_dir="$HOME/Applications"
 target="$target_dir/Sonat.app"
-if [[ -d "$target" && "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$target/Contents/Info.plist" 2>/dev/null || true)" != "0.8.1" ]]; then
-  target="$target_dir/Sonat 0.8.1.app"
+if [[ -d "$target" && "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$target/Contents/Info.plist" 2>/dev/null || true)" != "0.8.2" ]]; then
+  target="$target_dir/Sonat 0.8.2.app"
 fi
 if [[ -e "$target" ]]; then
   echo "Sonat уже находится в $target"
@@ -35,8 +35,9 @@ if [[ "${SONAT_BUILD_FROM_SOURCE:-0}" != 1 ]]; then
   if ! curl --fail --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
     -H 'Accept: application/vnd.github+json' \
     "https://api.github.com/repos/StepanCyberPsy/Sonat/releases/tags/v$sonat_version" -o "$stage/release.json"; then
-    echo "Готовый релиз Sonat $sonat_version ещё недоступен. Повторите установку после публикации релиза."
-    exit 1
+    echo "Проверяю контрольную сумму через файл релиза…"
+    curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
+      "https://github.com/StepanCyberPsy/Sonat/releases/download/v$sonat_version/sonat-update.json" -o "$stage/release.json"
   fi
   # JXA and Foundation are included in macOS; Node, Python and Xcode are unnecessary.
   release_digest="$(/usr/bin/osascript -l JavaScript - "$stage/release.json" "$sonat_version" "$asset" "$release_url" <<'JXA'
@@ -83,8 +84,8 @@ set_string() {
 set_string CFBundleIdentifier com.stepancyberpsy.sonat
 set_string CFBundleName Sonat
 set_string CFBundleDisplayName Sonat
-set_string CFBundleShortVersionString 0.8.1
-set_string CFBundleVersion 0.8.1
+set_string CFBundleShortVersionString 0.8.2
+set_string CFBundleVersion 0.8.2
 set_string CFBundleIconFile Sonat.icns
 set_string LSMinimumSystemVersion 14.2
 if /usr/bin/plutil -extract CFBundleIconName raw -o - "$plist" >/dev/null 2>&1; then

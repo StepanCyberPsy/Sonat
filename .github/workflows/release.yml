@@ -120,10 +120,8 @@ jobs:
             }
             const release_id = release.id;
             if (!release.draft || release.tag_name !== `v${process.env.SONAT_VERSION}` || release.target_commitish !== context.sha) throw new Error('Release changed during build');
-            if (release.assets.some(a => !['arm64', 'x64'].some(arch => a.name === `Sonat-${process.env.SONAT_VERSION}-darwin-${arch}.zip`))) throw new Error('Draft contains unknown assets');
-            for (const arch of ['arm64', 'x64']) {
-              const name = `Sonat-${process.env.SONAT_VERSION}-darwin-${arch}.zip`;
-              const data = fs.readFileSync(`dist/${name}`);
+            if (release.assets.some(a => a.name !== 'sonat-update.json' && !['arm64', 'x64'].some(arch => a.name === `Sonat-${process.env.SONAT_VERSION}-darwin-${arch}.zip`))) throw new Error('Draft contains unknown assets');
+            async function upload(name, data, type) {
               const digest = `sha256:${crypto.createHash('sha256').update(data).digest('hex')}`;
               let asset = release.assets.find(a => a.name === name);
               if (asset && (asset.digest !== digest || asset.size !== data.length)) {
@@ -132,7 +130,16 @@ jobs:
                 await github.rest.repos.deleteReleaseAsset({...context.repo, asset_id: asset.id});
                 asset = null;
               }
-              if (!asset) ({data: asset} = await github.rest.repos.uploadReleaseAsset({...context.repo, release_id, name, data, headers: {'content-type': 'application/zip', 'content-length': data.length}}));
+              if (!asset) ({data: asset} = await github.rest.repos.uploadReleaseAsset({...context.repo, release_id, name, data, headers: {'content-type': type, 'content-length': data.length}}));
               if (asset.digest !== digest || asset.size !== data.length) throw new Error('GitHub asset checksum mismatch');
+              return { name, size: data.length, digest, browser_download_url: asset.browser_download_url };
             }
+            const assets = [];
+            for (const arch of ['arm64', 'x64']) {
+              const name = `Sonat-${process.env.SONAT_VERSION}-darwin-${arch}.zip`;
+              assets.push(await upload(name, fs.readFileSync(`dist/${name}`), 'application/zip'));
+            }
+            const manifest = { repository: context.repo.owner + '/' + context.repo.repo, tag_name: release.tag_name,
+              commit: context.sha, draft: false, prerelease: false, assets };
+            await upload('sonat-update.json', Buffer.from(JSON.stringify(manifest)), 'application/json');
             await github.rest.repos.updateRelease({...context.repo, release_id, draft: false, make_latest: 'true'});
