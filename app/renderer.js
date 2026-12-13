@@ -360,12 +360,14 @@ async function setKey(value) {
 $('enableApi').onclick = () => setKey($('apiKey').value);
 $('disableApi').onclick = () => setKey(null);
 api.onUpdate(text => { $('updateStatus').textContent = text; });
+$('openReleases').onclick = () => guarded(() => api.openReleases());
 $('updateApp').onclick = async () => {
   if (phase !== 'idle') return;
   controls('settings');
+  $('openReleases').hidden = true;
   $('updateStatus').textContent = 'Проверяем версию…';
   try { $('updateStatus').textContent = await api.updateApp(); }
-  catch (e) { $('updateStatus').textContent = message(e); }
+  catch (e) { $('updateStatus').textContent = message(e); $('openReleases').hidden = false; }
   finally { controls('idle'); }
 };
 api.onProgress((i, n) => {

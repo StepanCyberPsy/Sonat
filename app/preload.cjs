@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('sonat', {
   samples: (id, samples) => ipcRenderer.invoke('samples', id, samples),
   stop: id => ipcRenderer.invoke('stop', id),
   shortcutCapture: active => ipcRenderer.invoke('shortcut-capture', active),
+  openReleases: () => ipcRenderer.invoke('open-releases'),
   updateApp: () => ipcRenderer.invoke('update-app'),
   onUpdate: fn => ipcRenderer.on('update-progress', (_, text) => fn(text)),
   apiKey: value => ipcRenderer.invoke('api-key', value),

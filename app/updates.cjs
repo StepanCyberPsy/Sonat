@@ -43,13 +43,18 @@ async function response(url, fetcher, signal, accept) {
       url = new URL(next, url).href;
       continue;
     }
-    if (!result.ok) { await result.body?.cancel(); throw new Error(`GitHub: ошибка ${result.status}. Попробуйте позже.`); }
+    if (!result.ok) {
+      await result.body?.cancel();
+      const error = new Error(`GitHub отклонил запрос обновления (код ${result.status}).`);
+      error.status = result.status;
+      throw error;
+    }
     return result;
   }
   throw new Error('Слишком много перенаправлений GitHub.');
 }
-async function json(url, fetcher) {
-  const result = await response(url, fetcher, AbortSignal.timeout(30000), 'application/vnd.github+json');
+async function json(url, fetcher, accept = 'application/vnd.github+json') {
+  const result = await response(url, fetcher, AbortSignal.timeout(30000), accept);
   let size = 0;
   const chunks = [];
   for await (const chunk of result.body) {
@@ -93,16 +98,28 @@ class Updater {
       if (this.platform !== 'darwin' || !['arm64', 'x64'].includes(this.arch)) throw new Error('Обновление доступно для установленного Sonat на Mac.');
       this.release = null;
       this.state = { state: 'checking', currentVersion: this.app.getVersion(), availableVersion: null };
-      const release = await json(`${API}/releases/latest`, this.fetch);
+      let release, commit;
+      try {
+        release = await json(`${API}/releases/latest`, this.fetch);
+        if (/^v\d+\.\d+\.\d+$/.test(release.tag_name) && newer(release.tag_name.slice(1), this.app.getVersion())) {
+          const tag = await json(`${API}/commits/${release.tag_name}`, this.fetch);
+          commit = tag.sha;
+        }
+      } catch (error) {
+        if (![403, 429].includes(error.status)) throw error;
+        // A public release asset remains available when the API quota is exhausted.
+        release = await json(`https://github.com/${REPO}/releases/latest/download/sonat-update.json`, this.fetch, 'application/octet-stream');
+        if (release.repository !== REPO || release.draft !== false || release.prerelease !== false)
+          throw new Error('Не удалось подтвердить источник обновления.');
+        commit = release.commit;
+      }
       if (release.draft || release.prerelease || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) throw new Error('Некорректный релиз Sonat.');
       const version = release.tag_name.slice(1);
       if (!newer(version, this.app.getVersion())) {
         this.state.state = 'current';
         return this.status();
       }
-      // Resolve the tag now, then bind the downloaded bundle to this exact commit.
-      const commit = await json(`${API}/commits/${encodeURIComponent(release.tag_name)}`, this.fetch);
-      if (!/^[a-f0-9]{40}$/.test(commit.sha)) throw new Error('GitHub не подтвердил исходную версию.');
+      if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('GitHub не подтвердил исходную версию.');
       const name = `Sonat-${version}-darwin-${this.arch}.zip`;
       const assets = release.assets?.filter(asset => asset.name === name);
       if (assets?.length !== 1) throw new Error('Сборка для этого Mac ещё не опубликована.');
@@ -110,7 +127,7 @@ class Updater {
       if (!/^sha256:[a-f0-9]{64}$/.test(asset.digest) || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > MAX_ARCHIVE) throw new Error('У релиза нет проверенной контрольной суммы.');
       const url = allowedURL(asset.browser_download_url);
       if (url !== `https://github.com/${REPO}/releases/download/${release.tag_name}/${name}`) throw new Error('Некорректный файл релиза.');
-      this.release = Object.freeze({ version, commit: commit.sha, url, digest: asset.digest.slice(7), size: asset.size });
+      this.release = Object.freeze({ version, commit, url, digest: asset.digest.slice(7), size: asset.size });
       this.state = { ...this.state, state: 'available', availableVersion: version };
       return this.status();
     });

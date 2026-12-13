@@ -125,3 +125,29 @@ test('cleanup failure preserves the original verification error and installed ap
     assert.equal(await fs.readFile(f.executable, 'utf8'), 'previous binary');
   } finally { mock.mock.restore(); }
 });
+
+for (const status of [403, 429]) test('API ' + status + ' switches to verified release metadata', async t => {
+  const fetch = async url => {
+    if (status === 429 && url.endsWith('/releases/latest')) return Response.json(release());
+    if (url.startsWith('https://api.github.com/')) return new Response(null, { status });
+    if (url === 'https://github.com/StepanCyberPsy/Sonat/releases/latest/download/sonat-update.json')
+      return Response.json({ ...release(), repository: 'StepanCyberPsy/Sonat', commit });
+    return new Response(archive);
+  };
+  const f = await fixture(t, { fetch });
+  assert.equal((await f.updater.check()).availableVersion, '0.4.1');
+  await f.updater.install();
+  assert.equal(await fs.readFile(f.executable, 'utf8'), 'new binary');
+});
+
+test('fallback rejects wrong repository, missing digest, incorrect commit and changed ZIP', async t => {
+  for (const change of [{ repository: 'other/repo' }, { assets: [] }, { commit: 'x' }, {}]) {
+    const f = await fixture(t, { fetch: async url => {
+      if (url.startsWith('https://api.github.com/')) return new Response(null, { status: 403 });
+      if (url.endsWith('/sonat-update.json')) return Response.json({ ...release(), repository: 'StepanCyberPsy/Sonat', commit, ...change });
+      return new Response('corrupt');
+    } });
+    await assert.rejects(async () => { await f.updater.check(); await f.updater.install(); });
+    assert.equal(await fs.readFile(f.executable, 'utf8'), 'previous binary');
+  }
+});

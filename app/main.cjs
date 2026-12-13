@@ -123,6 +123,7 @@ async function setup() {
   });
   const startUpdate = () => exclusive('update', updates.update);
   handle('update-app', startUpdate);
+  handle('open-releases', () => shell.openExternal('https://github.com/StepanCyberPsy/Sonat/releases/latest'));
   handle('set-shortcut', value => exclusive('shortcut', () => shortcut.change(value,
     key => configure({ shortcut: key }))));
   handle('info', async () => ({

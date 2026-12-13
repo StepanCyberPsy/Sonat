@@ -16,8 +16,8 @@ async function run() {
   const updater = new Updater({
     app: { getVersion: () => '0.0.0', getPath: name => app.getPath(name), relaunch: args => { relaunch = args; }, quit: () => {} },
     fetch: async url => {
-      if (url.endsWith('/releases/latest')) return Response.json({ tag_name: `v${version}`, assets: [{ name: `Sonat-${version}-darwin-${process.arch}.zip`, size: archive.length, digest, browser_download_url: `https://github.com/StepanCyberPsy/Sonat/releases/download/v${version}/Sonat-${version}-darwin-${process.arch}.zip` }] });
-      if (url.includes('/commits/')) return Response.json({ sha: process.env.GITHUB_SHA });
+      if (url.endsWith('/releases/latest')) return new Response(null, { status: 403 });
+      if (url.endsWith('/sonat-update.json')) return Response.json({ repository: 'StepanCyberPsy/Sonat', commit: process.env.GITHUB_SHA, draft: false, prerelease: false, tag_name: `v${version}`, assets: [{ name: `Sonat-${version}-darwin-${process.arch}.zip`, size: archive.length, digest, browser_download_url: `https://github.com/StepanCyberPsy/Sonat/releases/download/v${version}/Sonat-${version}-darwin-${process.arch}.zip` }] });
       return new Response(archive);
     }
   });
