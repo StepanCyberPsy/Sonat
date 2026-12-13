@@ -132,7 +132,7 @@ jobs:
               }
               if (!asset) ({data: asset} = await github.rest.repos.uploadReleaseAsset({...context.repo, release_id, name, data, headers: {'content-type': type, 'content-length': data.length}}));
               if (asset.digest !== digest || asset.size !== data.length) throw new Error('GitHub asset checksum mismatch');
-              return { name, size: data.length, digest, browser_download_url: asset.browser_download_url };
+              return { name, size: data.length, digest, browser_download_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/download/${release.tag_name}/${name}` };
             }
             const assets = [];
             for (const arch of ['arm64', 'x64']) {
