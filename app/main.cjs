@@ -242,20 +242,36 @@ async function setup() {
   handle('speaker-options', options => exclusive('settings', () =>
     configure({ speakers: speakers.preferences(options) })));
   let lastTranscript;
-  async function automatic(id, folder, separate) {
+  async function automatic(id, folder, separate, people = settings.speakers?.people) {
     const key = await savedKey();
-    const options = speakers.preferences(settings.speakers);
+    const options = speakers.preferences({ ...settings.speakers, people });
     function progress(i, n) {
       if (!win.isDestroyed()) win.webContents.send('progress', i, n);
     }
     if (!separate) return transcribe(folder, id, key, progress);
     progress(0, 0);
-    const result = await speakers.recognize(folder, id, options, key, progress);
+    async function analyze(parts, count) {
+      const segments = await speakers.detect(parts, count);
+      const found = speakers.participantCount(segments);
+      if (count || found <= 4) return segments;
+      const buttons = ['Нас было двое', 'Указать число в настройках'];
+      if (found <= 12) buttons.push('Оставить ' + found);
+      const choice = await dialog.showMessageBox(win, {
+        message: 'Sonat различил голосов — ' + found,
+        detail: 'Если в разговоре было два человека, Sonat заново разделит голоса до отправки реплик в OpenAI.',
+        buttons, defaultId: 1, cancelId: 1
+      });
+      if (choice.response === 1) throw Error('Выберите число участников в «Настройки → Говорящие» и повторите обработку.');
+      if (choice.response === 2) return segments;
+      options.people = 2;
+      return speakers.detect(parts, 2);
+    }
+    const result = await speakers.recognize(folder, id, options, key, progress, analyze);
     lastTranscript = { id, folder };
     return result;
   }
-  handle('transcribe', (id, folder) => exclusive('transcribe', () =>
-    withRecording(id, folder, () => automatic(id, folder, speakers.preferences(settings.speakers).enabled))));
+  handle('transcribe', (id, folder, people) => exclusive('transcribe', () =>
+    withRecording(id, folder, () => automatic(id, folder, speakers.preferences(settings.speakers).enabled, people))));
   handle('speaker-archive', edit => exclusive('archive', async () => {
     const chosen = await dialog.showOpenDialog(win, {
       title: 'Выберите папку одной записи внутри «Аудио Sonat»',
@@ -265,18 +281,24 @@ async function setup() {
     if (chosen.canceled) return null;
     const dir = chosen.filePaths[0], folder = path.dirname(path.dirname(dir)), id = path.basename(dir);
     if (sessionDir(folder, id) !== dir) throw Error('Выберите папку одной записи внутри «Аудио Sonat».');
+    if (edit === 'pair') {
+      win.webContents.send('progress', 0, 0);
+      const result = await speakers.repairDialogue(folder, id);
+      lastTranscript = { id, folder };
+      return { ...result, folder };
+    }
     if (edit) {
       const { names, turns, file } = JSON.parse(await fs.readFile(path.join(dir, 'speakers.json'), 'utf8')
         .catch(() => { throw Error('Сначала расшифруйте эту запись по говорящим.'); }));
       lastTranscript = { id, folder };
-      return { names, file, folder, examples: names.map((_, i) => turns.find(t => t.speaker === i)?.text.slice(0, 110)) };
+      return { names, file, folder, examples: names.map((_, i) => speakers.example(turns, i)) };
     }
     const answer = await dialog.showMessageBox(win, {
       message: 'Расшифровать запись по говорящим?', detail: id + '\nSonat отправит реплики из всей записи в OpenAI. Расходуются кредиты API.',
-      buttons: ['Расшифровать', 'Отмена'], cancelId: 1, defaultId: 1
+      buttons: ['Нас было двое', 'По настройкам', 'Отмена'], cancelId: 2, defaultId: 2
     });
-    if (answer.response !== 0) return null;
-    const result = await automatic(id, folder, true);
+    if (answer.response === 2) return null;
+    const result = await automatic(id, folder, true, answer.response === 0 ? 2 : undefined);
     await forgetLocation(id, folder).catch(() => {});
     return { ...result, folder };
   }));

@@ -24,7 +24,7 @@ contextBridge.exposeInMainWorld('sonat', {
   updateApp: () => ipcRenderer.invoke('update-app'),
   onUpdate: fn => ipcRenderer.on('update-progress', (_, text) => fn(text)),
   apiKey: value => ipcRenderer.invoke('api-key', value),
-  transcribe: (id, folder) => ipcRenderer.invoke('transcribe', id, folder),
+  transcribe: (id, folder, people) => ipcRenderer.invoke('transcribe', id, folder, people),
   onProgress: fn => ipcRenderer.on('progress', (_, i, n) => fn(i, n)),
   nextPart: (id, folder) => ipcRenderer.invoke('next-part', id, folder),
   savePart: (id, name, text, folder) => ipcRenderer.invoke('save-part', id, name, text, folder),
