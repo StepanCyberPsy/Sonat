@@ -40,4 +40,4 @@ async function transcribe(folder, id, key, progress, request = fetch) {
   return part;
 }
 
-module.exports = { transcribe, checkConnection };
+module.exports = { requestTranscript, transcribe, checkConnection };

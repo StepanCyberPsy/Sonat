@@ -20,3 +20,19 @@ test('audio worklet preserves ordering and flushes last partial block before sto
   result.forEach((value,i) => assert.equal(value,Math.round(samples[i%130]*32767)));
   assert.equal(processor.process([[samples]]),false);
 });
+
+test('call WAV keeps the local microphone on the left and remote voices on the right', () => {
+  let Processor;
+  const messages = [];
+  const port = { postMessage: value => messages.push(value) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../app/worklet.js'), 'utf8'), {
+    AudioWorkletProcessor: class { constructor() { this.port = port; } },
+    registerProcessor: (_, ctor) => { Processor = ctor; }
+  });
+  const processor = new Processor({ numberOfInputs: 2 });
+  processor.process([[[1, 0]], [[0, -1]]]);
+  processor.process([[], [[1]]]);
+  port.onmessage({ data: 'stop' });
+  assert.deepEqual(Array.from(new Int16Array(messages[0])), [32767, 0, 0, -32767, 0, 32767]);
+  assert.equal(messages[1], 'stopped');
+});

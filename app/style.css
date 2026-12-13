@@ -59,3 +59,10 @@ textarea { resize: vertical; } [hidden] { display: none !important; }
 .callOffer .row { margin-top: 12px; }
 .check { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
 .check input { accent-color: var(--accent); width: 17px; height: 17px; }
+#speakerFields input:not([type=checkbox]), #speakerFields select, #nameFields input {
+  font: inherit; color: inherit; background: var(--btn); width: 100%; padding: 8px;
+  border: 1px solid var(--line); border-radius: 8px; margin-top: 4px;
+}
+#nameFields p { overflow-wrap: anywhere; }
+#voices .row { margin-top: 10px; }
+#exportNames::before { display: none; }
