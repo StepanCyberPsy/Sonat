@@ -75,12 +75,12 @@ async function nameRecording(folder, id, value, targetFolder = folder, remember 
   return next;
 }
 
-function header(bytes) {
+function header(bytes, channels = 1) {
   const h = Buffer.alloc(44);
   h.write('RIFF'); h.writeUInt32LE(bytes + 36, 4); h.write('WAVEfmt ', 8);
-  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
-  h.writeUInt32LE(RATE, 24); h.writeUInt32LE(RATE * 2, 28);
-  h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(channels, 22);
+  h.writeUInt32LE(RATE, 24); h.writeUInt32LE(RATE * 2 * channels, 28);
+  h.writeUInt16LE(2 * channels, 32); h.writeUInt16LE(16, 34);
   h.write('data', 36); h.writeUInt32LE(bytes, 40);
   return h;
 }
@@ -100,7 +100,7 @@ function sessionDir(folder, id) {
 }
 
 class Recording {
-  static async create(folder, mode) {
+  static async create(folder, mode, channels = 1) {
     const now = new Date();
     const digits = n => String(n).padStart(2, '0');
     const date = [now.getFullYear(), digits(now.getMonth()+1), digits(now.getDate())].join('-');
@@ -109,24 +109,24 @@ class Recording {
     await fs.mkdir(path.join(folder, archive), { recursive: true, mode: 0o700 });
     const dir = sessionDir(folder, id);
     await fs.mkdir(dir, { mode: 0o700 });
-    return Object.assign(new Recording(), { id, dir, index: 0, file: null, size: 0 });
+    return Object.assign(new Recording(), { id, dir, channels, index: 0, file: null, size: 0 });
   }
 
   // The caller serializes writes and finish in capture order.
   async append(buffer) {
-    if (buffer.length % 2) throw new Error('Неполный отсчёт звука.');
+    if (buffer.length % (2 * this.channels)) throw new Error('Неполный отсчёт звука.');
     while (buffer.length) {
       if (!this.file) {
         const name = 'part-' + String(++this.index).padStart(6, '0') + '.wav';
         this.file = await fs.open(path.join(this.dir, name), 'wx', 0o600);
         this.size = 0;
-        await writeAll(this.file, header(0), 0);
+        await writeAll(this.file, header(0, this.channels), 0);
       }
-      const take = Math.min(PART_BYTES - this.size, buffer.length);
+      const take = Math.min(PART_BYTES * this.channels - this.size, buffer.length);
       await writeAll(this.file, buffer.subarray(0, take), 44 + this.size);
       this.size += take;
       buffer = buffer.subarray(take);
-      if (this.size === PART_BYTES) await this.finish();
+      if (this.size === PART_BYTES * this.channels) await this.finish();
     }
   }
 
@@ -135,7 +135,7 @@ class Recording {
     this.file = null;
     if (!file) return;
     try {
-      await writeAll(file, header(this.size), 0);
+      await writeAll(file, header(this.size, this.channels), 0);
       await file.sync();
     } finally {
       await file.close();
@@ -185,6 +185,21 @@ async function saveJSON(file, data) {
   await fs.rename(temp, file);
 }
 
+async function wavInfo(file) {
+  const input = await fs.open(file, 'r');
+  try {
+    const h = Buffer.alloc(44);
+    await input.read(h, 0, 44, 0);
+    const channels = h.readUInt16LE(22);
+    const stride = channels * 2;
+    const bytes = Math.floor(((await input.stat()).size - 44) / stride) * stride;
+    if (![1, 2].includes(channels) || bytes < 0 || bytes > PART_BYTES * channels ||
+        !h.subarray(8, 40).equals(header(0, channels).subarray(8, 40)))
+      throw Error('Нужен исходный WAV Sonat с частотой 16 кГц.');
+    return { bytes, channels };
+  } finally { await input.close(); }
+}
+
 // Return the next WAV for the user, or publish the TXT once every part is saved.
 async function nextPart(folder, id) {
   const dir = sessionDir(folder, id);
@@ -197,9 +212,9 @@ async function nextPart(folder, id) {
   let hasAudio = false;
   for (const [index, name] of files.entries()) {
     const wav = path.join(dir, name);
-    const bytes = Math.floor(((await fs.stat(wav)).size - 44) / 2) * 2;
+    const { bytes, channels } = await wavInfo(wav);
     if (bytes <= 0) continue;
-    if (bytes > PART_BYTES) throw new Error('Повреждён звуковой файл ' + name);
+
     hasAudio = true;
     const cache = wav + '.json';
     if (await exists(cache)) {
@@ -212,7 +227,7 @@ async function nextPart(folder, id) {
     try {
       const actual = Buffer.alloc(44);
       await f.read(actual, 0, 44, 0);
-      const expected = header(bytes);
+      const expected = header(bytes, channels);
       if (!actual.equals(expected)) await writeAll(f, expected, 0);
     } finally { await f.close(); }
     return { name, index: index + 1, total: files.length };
@@ -249,4 +264,4 @@ async function savePart(folder, id, name, text) {
   await saveJSON(cache, { text: text.trim() });
   return nextPart(folder, id);
 }
-module.exports = { Recording, nameRecording, cleanTitle, pending, pendingRecordings, nextPart, savePart, sessionDir, saveJSON, PART_BYTES, RATE };
+module.exports = { header, wavInfo, Recording, nameRecording, cleanTitle, pending, pendingRecordings, nextPart, savePart, sessionDir, saveJSON, PART_BYTES, RATE };

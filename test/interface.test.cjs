@@ -375,3 +375,32 @@ test('a failed move leaves the dialog open and lets manual transcription continu
   await stopping;
   assert.equal(el('review').hidden, false);
 });
+
+test('speaker preferences and editing names use the completed dialog without another upload', async () => {
+  let options, edited;
+  const s = await studio('call', { automatic: true, overrides: {
+    speakerOptions: async value => { options = value; },
+    transcribe: async () => ({ file: 'Диалог.md', names: ['Я', 'Собеседник 1'], examples: ['Вопрос', 'Ответ'] }),
+    renameSpeakers: async names => {
+      edited = names;
+      return { file: 'Копия.md', folder: '/test', names, examples: ['Вопрос', 'Ответ'] };
+    }
+  } });
+  const el = s.element;
+  await s.stopAndKeepName();
+  assert.equal(el('editNames').hidden, false);
+  el('editNames').onclick();
+  el('speaker-1').value = 'Анна';
+  await el('namesForm').onsubmit({ preventDefault() {} });
+  assert.equal(edited[1], 'Анна');
+  assert.match(el('status').textContent, /Копия.md/);
+  el('settingsButton').onclick();
+  el('ownName').value = 'Моё имя';
+  el('people').value = '3';
+  el('format').value = 'md';
+  await el('saveSpeakers').onclick();
+  assert.equal(options.name, 'Моё имя');
+  assert.equal(options.people, 3);
+  assert.equal(options.format, 'md');
+  assert.equal(options.enabled, true);
+});

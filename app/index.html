@@ -23,6 +23,10 @@
 <p>Прикрепите WAV в чате ChatGPT и вставьте сюда ответ.</p>
 <div class="row"><button id="reveal">Показать WAV в Finder</button><button id="chat">Открыть ChatGPT</button><button id="prompt">Скопировать запрос</button></div>
 <label for="answer">Текст этой части</label><textarea id="answer" rows="5"></textarea><div class="row"><button id="accept">Сохранить часть</button><button id="later">Продолжить позже</button></div></section>
+<section class="card" id="voices"><h2>Говорящие</h2>
+<div class="row"><button id="editNames" hidden>Подписать участников</button>
+<button id="archiveAudio">Расшифровать старую запись</button><button id="archiveNames">Изменить имена в записи</button></div>
+<p class="muted">Для старой записи выберите её папку внутри «Аудио Sonat».</p></section>
 <section class="card" id="queue" hidden><h2>Ожидают расшифровки</h2><ul id="list"></ul></section>
 </main>
 <dialog id="settingsPanel" aria-labelledby="settingsTitle"><div class="sectionHead"><h2 id="settingsTitle">Настройки</h2><button id="closeSettings">Готово</button></div>
@@ -33,11 +37,24 @@
 <div class="row"><button id="editShortcut" aria-describedby="shortcutHelp">Назначить сочетание</button><button id="clearShortcut">Отключить</button></div>
 <div class="row" id="shortcutEditor" hidden><kbd id="capturedKeys" tabindex="-1">Нажмите клавиши…</kbd><button id="cancelShortcut">Отмена</button></div>
 <p class="muted" id="shortcutHelp" role="status"></p></section>
+<section><h3>Говорящие</h3>
+<label class="check"><input type="checkbox" id="separate"> Разделять по говорящим</label>
+<p class="muted">Sonat различает голоса на Mac и отправляет реплики в OpenAI для расшифровки.</p>
+<fieldset id="speakerFields">
+<label for="ownName">Моё имя в звонках</label><input id="ownName" maxlength="50" placeholder="Я">
+<label for="people">Участников, включая меня</label><select id="people"><option value="0">Определять автоматически</option></select>
+<label class="check"><input id="timestamps" type="checkbox"> Показывать время реплик</label>
+<label for="format">Формат диалога</label><select id="format"><option value="txt">Текст (.txt)</option><option value="md">Markdown (.md)</option></select>
+</fieldset><button id="saveSpeakers">Сохранить настройки голосов</button><p class="muted" id="speakerStatus" role="status"></p></section>
 <section><h3>Авторасшифровка</h3><p id="apiState" role="status"></p>
 <label for="apiKey">Ключ OpenAI API</label><input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Ключ проекта">
 <div class="row"><button id="enableApi">Проверить и сохранить</button><button id="disableApi" hidden>Отключить и забыть ключ</button></div>
 <p class="muted">Для проверки Sonat отправляет в OpenAI короткую встроенную тестовую фразу. Проверка и расшифровка записей расходуют кредиты API.</p><p id="settingsStatus" role="status"></p></section>
 <section><h3>Обновления</h3><div class="row"><span id="appVersion"></span><button id="updateApp">Обновить Sonat</button></div><p class="muted" id="updateStatus" role="status"></p></section></dialog>
+<dialog id="speakersPanel" aria-labelledby="speakerHeading"><form id="namesForm">
+<h2 id="speakerHeading">Кто говорил?</h2><p class="muted">Измените имена для всех реплик. Sonat сохранит новую копию без повторной расшифровки.</p>
+<div id="nameFields"></div><p role="status" id="namesStatus"></p>
+<div class="row"><button class="primary" id="exportNames" type="submit">Сохранить копию</button><button type="button" id="closeNames">Отмена</button></div></form></dialog>
 <dialog id="namePanel" aria-labelledby="nameHeading"><form id="nameForm">
 <h2 id="nameHeading">Как назвать запись?</h2><label for="recordingName">Название</label>
 <input id="recordingName" type="text" maxlength="100" placeholder="Например, Планирование недели" autocomplete="off">

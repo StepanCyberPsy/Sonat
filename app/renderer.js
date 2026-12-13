@@ -27,13 +27,14 @@ function controls(next) {
   $('record').disabled = !(idle || phase === 'recording' || phase === 'review');
   $('record').textContent = phase === 'recording' ? 'Остановить запись' : 'Начать запись';
   $('record').classList.toggle('recording', phase === 'recording');
-  for (const id of ['modes','folder','apiKey','enableApi','disableApi','editShortcut','clearShortcut','updateApp']) $(id).disabled = !idle;
+  for (const id of ['modes','folder','apiKey','enableApi','disableApi','editShortcut','clearShortcut','updateApp','saveSpeakers','archiveNames','archiveAudio','editNames']) $(id).disabled = !idle;
   for (const b of $('list').querySelectorAll('button')) b.disabled = !idle;
   showCallOffer();
 }
 async function refresh() {
   prefs = await api.info();
   $('path').textContent = prefs.folder || 'Папка ещё не выбрана';
+  $('archiveAudio').hidden = !prefs.automatic;
   $('show').hidden = !prefs.folder;
   $('storageHint').textContent = prefs.folder ? 'Тексты — в этой папке. WAV — в подпапке «Аудио Sonat».' : 'Выберите место на Mac для текстов и аудио.';
   shortcutLabels();
@@ -150,6 +151,14 @@ function shortcutLabels(feedback = '') {
 function openSettings() {
   if ($('settingsPanel').open) return;
   $('settingsStatus').textContent = '';
+  const options = prefs.speakers || {};
+  $('separate').checked = options.enabled !== false;
+  $('speakerFields').disabled = !$('separate').checked;
+  $('ownName').value = options.name || 'Я';
+  $('timestamps').checked = options.timestamps !== false;
+  $('people').value = String(options.people || 0);
+  $('format').value = options.format || 'txt';
+  $('speakerStatus').textContent = '';
   $('settingsPanel').showModal();
   showCallOffer();
 }
@@ -227,11 +236,77 @@ $('settingsPanel').onkeyup = event => {
 };
 $('folder').onclick = () => guarded(async () => { await api.folder(); await refresh(); if (prefs.folder) status('Можно начинать запись.'); });
 $('show').onclick = () => guarded(() => api.showFolder());
+for (let count = 2; count <= 12; count++) {
+  const option = document.createElement('option');
+  option.value = String(count);
+  option.textContent = String(count);
+  $('people').append(option);
+}
+$('separate').onchange = () => { $('speakerFields').disabled = !$('separate').checked; };
+$('saveSpeakers').onclick = async () => {
+  $('saveSpeakers').disabled = true;
+  try {
+    await api.speakerOptions({ enabled: $('separate').checked, name: $('ownName').value,
+      people: Number($('people').value), timestamps: $('timestamps').checked, format: $('format').value });
+    await refresh();
+    $('speakerStatus').textContent = '✓ Настройки сохранены';
+  } catch (e) { $('speakerStatus').textContent = message(e); }
+  finally { $('saveSpeakers').disabled = phase !== 'idle'; }
+};
+let lastDialogue;
+function editNames() {
+  $('nameFields').replaceChildren();
+  $('namesStatus').textContent = '';
+  lastDialogue.names.forEach((name, index) => {
+    if (!name) return;
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.id = 'speaker-' + index;
+    input.value = name;
+    input.maxLength = 50;
+    label.htmlFor = input.id;
+    label.textContent = name;
+    const example = document.createElement('p');
+    example.className = 'muted';
+    example.textContent = lastDialogue.examples[index] || '';
+    $('nameFields').append(label, input, example);
+  });
+  $('speakersPanel').showModal();
+}
+$('editNames').onclick = editNames;
+$('closeNames').onclick = () => $('speakersPanel').close();
+$('namesForm').onsubmit = async event => {
+  event.preventDefault();
+  if ($('exportNames').disabled) return;
+  $('exportNames').disabled = true;
+  try {
+    const names = lastDialogue.names.map((name, i) => name && $('speaker-' + i).value);
+    const result = await api.renameSpeakers(names);
+    $('speakersPanel').close();
+    present(null, result.folder, result);
+  } catch (e) { $('namesStatus').textContent = message(e); }
+  finally { $('exportNames').disabled = false; }
+};
+async function archive(edit) {
+  controls('choosing');
+  try {
+    const result = await api.speakerArchive(edit);
+    if (!result) return;
+    present(null, result.folder, result);
+    if (edit) editNames();
+  } finally { controls('idle'); await refresh(); }
+}
+$('archiveNames').onclick = () => guarded(() => archive(true));
+$('archiveAudio').onclick = () => guarded(() => archive(false));
+
 function present(id, folder, part) {
   if (part.file) {
     reviewing = null;
     $('review').hidden = true;
     controls('idle');
+    lastDialogue = part.names ? part : null;
+    $('editNames').hidden = !lastDialogue;
+    if (lastDialogue) $('voices').scrollIntoView?.({block: 'nearest'});
     status('Текст сохранён · ' + folder + '/' + part.file);
     return;
   }
@@ -292,7 +367,10 @@ $('updateApp').onclick = async () => {
   catch (e) { $('updateStatus').textContent = message(e); }
   finally { controls('idle'); }
 };
-api.onProgress((i, n) => status('Расшифровка в OpenAI · часть ' + i + ' из ' + n));
+api.onProgress((i, n) => {
+  controls('transcribing');
+  status(n ? 'Расшифровка в OpenAI · часть ' + i + ' из ' + n : 'Различаю голоса на Mac…');
+});
 $('reveal').onclick = () => guarded(() => api.revealPart(reviewing.id, reviewing.folder));
 $('chat').onclick = () => guarded(() => api.openChat());
 $('prompt').onclick = () => guarded(async () => {
@@ -322,14 +400,12 @@ function release(s) {
   for (const stream of s.streams) for (const track of stream.getTracks()) track.stop();
   if (s.ctx) return s.ctx.close();
 }
-function monitor(s, stream, meter, gain) {
+function monitor(s, stream, meter, inputIndex) {
   const track = stream.getAudioTracks()[0];
   if (!track || track.readyState !== 'live') throw new Error('Нет звука. Проверьте разрешения на микрофон и системный звук.');
   track.addEventListener('ended', () => interrupt(s, 'Источник звука отключился.'), { once: true });
   const source = s.ctx.createMediaStreamSource(new MediaStream([track]));
-  const volume = s.ctx.createGain();
-  volume.gain.value = gain;
-  source.connect(volume).connect(s.node);
+  source.connect(s.node, 0, inputIndex);
   const analyser = s.ctx.createAnalyser();
   analyser.fftSize = 256;
   source.connect(analyser);
@@ -407,11 +483,11 @@ async function start({ offerId } = {}) {
     input = null;
     s.ctx = new AudioContext({ sampleRate: 16000 });
     await s.ctx.audioWorklet.addModule('worklet.js');
-    s.node = new AudioWorkletNode(s.ctx, 'pcm-recorder', { channelCount: 1, channelCountMode: 'explicit' });
+    s.node = new AudioWorkletNode(s.ctx, 'pcm-recorder', { numberOfInputs: call ? 2 : 1, channelCount: 1, channelCountMode: 'explicit' });
     // The processor has a silent output. Keeping it connected drives the clock without monitoring to speakers.
     s.node.connect(s.ctx.destination);
-    if (call) monitor(s, s.streams[0], $('system'), 0.5);
-    monitor(s, mic, $('mic'), call ? 0.5 : 1);
+    if (call) monitor(s, s.streams[0], $('system'), 1);
+    monitor(s, mic, $('mic'), 0);
     s.id = await api.start(call ? 'call' : 'mic', offerId);
     s.stopped = new Promise(resolve => { s.flushed = resolve; });
     s.node.port.onmessage = ({ data }) => {

@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { Recording, pendingRecordings, nextPart, savePart, sessionDir, nameRecording, cleanTitle, saveJSON } = require('./recordings.cjs');
 
+const speakers = require('./speakers.cjs');
 const { transcribe, checkConnection } = require('./transcription.cjs');
 
 const { setupCallPrompts } = require('./call-prompts.cjs');
@@ -129,6 +130,7 @@ async function setup() {
     shortcut: modifierMask(shortcut.active) && !modifierRegistry.isRegistered(shortcut.active) ? '' : shortcut.active,
     shortcutWanted: shortcut.requested,
     folder: settings.folder || '', automatic: Boolean(settings.apiKey), apiCheck: settings.apiCheck || null,
+    speakers: speakers.preferences(settings.speakers),
     pending: await pendingRecordings(settings.folder, settings.pendingLocations)
   }));
   handle('folder', () => exclusive('folder', async () => {
@@ -144,7 +146,7 @@ async function setup() {
   handle('start', (mode, offerId) => exclusive('start', async () => {
     if (!settings.folder) throw new Error('Выберите папку для расшифровок.');
     if (!['call', 'mic'].includes(mode)) throw new Error('Выберите режим записи.');
-    active = await Recording.create(settings.folder, mode);
+    active = await Recording.create(settings.folder, mode, mode === 'call' ? 2 : 1);
     callPrompts.begin(active.id, mode, offerId);
     writeError = null;
     writeQueue = Promise.resolve();
@@ -237,12 +239,52 @@ async function setup() {
     if (result.file) await forgetLocation(id, folder).catch(() => {});
     return result;
   }
-  handle('transcribe', (id, folder) => exclusive('transcribe', () => withRecording(id, folder, async () => {
+  handle('speaker-options', options => exclusive('settings', () =>
+    configure({ speakers: speakers.preferences(options) })));
+  let lastTranscript;
+  async function automatic(id, folder, separate) {
     const key = await savedKey();
-    return transcribe(folder, id, key, (i, n) => {
+    const options = speakers.preferences(settings.speakers);
+    function progress(i, n) {
       if (!win.isDestroyed()) win.webContents.send('progress', i, n);
+    }
+    if (!separate) return transcribe(folder, id, key, progress);
+    progress(0, 0);
+    const result = await speakers.recognize(folder, id, options, key, progress);
+    lastTranscript = { id, folder };
+    return result;
+  }
+  handle('transcribe', (id, folder) => exclusive('transcribe', () =>
+    withRecording(id, folder, () => automatic(id, folder, speakers.preferences(settings.speakers).enabled))));
+  handle('speaker-archive', edit => exclusive('archive', async () => {
+    const chosen = await dialog.showOpenDialog(win, {
+      title: 'Выберите папку одной записи внутри «Аудио Sonat»',
+      defaultPath: settings.folder && path.join(settings.folder, 'Аудио Sonat'),
+      properties: ['openDirectory']
     });
-  })));
+    if (chosen.canceled) return null;
+    const dir = chosen.filePaths[0], folder = path.dirname(path.dirname(dir)), id = path.basename(dir);
+    if (sessionDir(folder, id) !== dir) throw Error('Выберите папку одной записи внутри «Аудио Sonat».');
+    if (edit) {
+      const { names, turns, file } = JSON.parse(await fs.readFile(path.join(dir, 'speakers.json'), 'utf8')
+        .catch(() => { throw Error('Сначала расшифруйте эту запись по говорящим.'); }));
+      lastTranscript = { id, folder };
+      return { names, file, folder, examples: names.map((_, i) => turns.find(t => t.speaker === i)?.text.slice(0, 110)) };
+    }
+    const answer = await dialog.showMessageBox(win, {
+      message: 'Расшифровать запись по говорящим?', detail: id + '\nSonat отправит реплики из всей записи в OpenAI. Расходуются кредиты API.',
+      buttons: ['Расшифровать', 'Отмена'], cancelId: 1, defaultId: 1
+    });
+    if (answer.response !== 0) return null;
+    const result = await automatic(id, folder, true);
+    await forgetLocation(id, folder).catch(() => {});
+    return { ...result, folder };
+  }));
+  handle('rename-speakers', names => exclusive('rename-speakers', async () => {
+    if (!lastTranscript || !Array.isArray(names)) throw Error('Выберите запись.');
+    const { folder, id } = lastTranscript;
+    return { ...await speakers.renameSpeakers(folder, id, names), folder };
+  }));
   handle('next-part', (id, folder) => exclusive('prepare', () => withRecording(id, folder, () => nextPart(folder, id))));
   handle('save-part', (id, name, text, folder) => exclusive('save', () => withRecording(id, folder, () => savePart(folder, id, name, text))));
   handle('reveal-part', (id, folder) => exclusive('reveal', async () => {
