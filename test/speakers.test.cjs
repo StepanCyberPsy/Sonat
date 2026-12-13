@@ -80,3 +80,47 @@ test('long speech stays within upload limits and clock spans hours', () => {
   assert.equal(turns[2].start, 480 * RATE);
   assert.match(formatTranscript([{ start: 3661 * RATE, speaker: 0, text: 'Да' }], ['Я'], preferences()), /01:01:01/);
 });
+
+test('local two-person repair keeps every text and timestamp, preserves the original and needs no API', async t => {
+  const { repairDialogue } = require('../app/speakers.cjs');
+  const { folder, recording } = await sample(t, 1);
+  const { id, dir } = recording;
+  await recording.append(Buffer.alloc(2 * RATE * 90));
+  await recording.finish();
+  const turns = Array.from({ length: 80 }, (_, i) => ({ start: i * RATE, speaker: i + 1, text: 'Фраза ' + i }));
+  const original = JSON.stringify({ turns, names: [], options: preferences(), file: id + '.txt' });
+  await fs.writeFile(path.join(dir, 'speakers.json'), original);
+  await fs.writeFile(path.join(folder, id + '.txt'), 'Первая версия');
+  const repaired = await repairDialogue(folder, id, async (parts, count) => {
+    assert.equal(count, 2);
+    return turns.map(({ start }, i) => ({ start, end: start + RATE, speaker: 1 + Math.floor(i / 2) % 2 }));
+  });
+  assert.deepEqual(repaired.names, [null, 'Голос 1', 'Голос 2']);
+  const saved = JSON.parse(await fs.readFile(path.join(dir, 'speakers.json'), 'utf8'));
+  assert.deepEqual(saved.turns, turns.map((turn, i) => ({ ...turn, speaker: 1 + Math.floor(i / 2) % 2 })));
+  assert.equal(await fs.readFile(path.join(dir, 'speakers-original.json'), 'utf8'), original);
+  assert.equal(await fs.readFile(path.join(folder, id + '.txt'), 'utf8'), 'Первая версия');
+  await assert.rejects(repairDialogue(folder, id, async () => []), /два голоса/);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'speakers.json'), 'utf8')), saved);
+});
+
+test('stereo repair always maps the microphone to its own label, with no model or API', async t => {
+  const { repairDialogue } = require('../app/speakers.cjs');
+  const { folder, recording } = await sample(t, 2);
+  await recording.append(Buffer.alloc(4 * RATE * 3));
+  await recording.finish();
+  const turns = [9, 0, 17].map((speaker, i) => ({ speaker, start: i * RATE, text: 'Реплика ' + i }));
+  await fs.writeFile(path.join(recording.dir, 'speakers.json'), JSON.stringify({ turns, names: ['Я'] }));
+  const result = await repairDialogue(folder, recording.id, () => assert.fail('unnecessary model run'));
+  assert.deepEqual(result.names, ['Я', 'Собеседник']);
+  const text = await fs.readFile(path.join(folder, result.file), 'utf8');
+  assert.equal(text.match(/Собеседник/g).length, 2);
+});
+
+test('excess labels stop before sending any audio', async t => {
+  const { folder, recording } = await sample(t, 1);
+  await recording.append(Buffer.alloc(6 * RATE)); await recording.finish();
+  await assert.rejects(recognize(folder, recording.id, preferences({ people: 2 }), '', () => {},
+    async () => [1, 2, 3].map((speaker, i) => ({ speaker, start: i * RATE, end: (i + 1) * RATE })),
+    () => assert.fail('unexpected upload')), /Слишком много/);
+});

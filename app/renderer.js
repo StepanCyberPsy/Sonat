@@ -27,7 +27,7 @@ function controls(next) {
   $('record').disabled = !(idle || phase === 'recording' || phase === 'review');
   $('record').textContent = phase === 'recording' ? 'Остановить запись' : 'Начать запись';
   $('record').classList.toggle('recording', phase === 'recording');
-  for (const id of ['modes','folder','apiKey','enableApi','disableApi','editShortcut','clearShortcut','updateApp','saveSpeakers','archiveNames','archiveAudio','editNames']) $(id).disabled = !idle;
+  for (const id of ['modes','folder','apiKey','enableApi','disableApi','editShortcut','clearShortcut','updateApp','saveSpeakers','archiveNames','repairPair','archiveAudio','editNames']) $(id).disabled = !idle;
   for (const b of $('list').querySelectorAll('button')) b.disabled = !idle;
   showCallOffer();
 }
@@ -296,6 +296,7 @@ async function archive(edit) {
     if (edit) editNames();
   } finally { controls('idle'); await refresh(); }
 }
+$('repairPair').onclick = () => guarded(() => archive('pair'));
 $('archiveNames').onclick = () => guarded(() => archive(true));
 $('archiveAudio').onclick = () => guarded(() => archive(false));
 
@@ -317,11 +318,11 @@ function present(id, folder, part) {
   controls('review');
   status('Аудио сохранено. Откройте ChatGPT для расшифровки.');
 }
-async function review(id, folder) {
+async function review(id, folder, people) {
   if (prefs.automatic) {
     controls('transcribing');
     status('Подготовка записи к отправке в OpenAI…');
-    try { present(id, folder, await api.transcribe(id, folder)); }
+    try { present(id, folder, await api.transcribe(id, folder, people)); }
     finally { controls('idle'); await refresh(); }
     return;
   }
@@ -541,6 +542,9 @@ function chooseName(id, folder, suggested, ended, editing = false) {
   field.value = suggested || '';
   field.placeholder = fallback;
   path.textContent = folder;
+  const pair = $('pairOnly');
+  $('pairChoice').hidden = editing || !prefs.automatic || prefs.speakers?.enabled === false;
+  pair.checked = prefs.speakers?.people === 2;
   const help = 'В выбранной папке появится текст, а в подпапке «Аудио Sonat» — звук.';
   hint.textContent = editing ? help : (ended ? 'Звонок завершён. ' : '') + 'Через 20 секунд Sonat сохранит запись с предложенным названием в указанной папке.';
   panel.showModal();
@@ -549,13 +553,18 @@ function chooseName(id, folder, suggested, ended, editing = false) {
   return new Promise(resolve => {
     let busy = false, target = folder;
     const timer = editing ? null : setTimeout(() => save(suggested, folder), 20000);
+    pair.onchange = () => {
+      clearTimeout(timer);
+      hint.textContent = pair.checked ? 'Sonat разделит разговор на два голоса.' : help;
+    };
     function setBusy(value) {
       busy = value;
-      for (const control of [field, picker, $('saveRecording'), $('keepName')]) control.disabled = value;
+      for (const control of [field, pair, picker, $('saveRecording'), $('keepName')]) control.disabled = value;
     }
     function finish(named, location) {
       panel.close();
-      resolve({ id: named, folder: location });
+      const people = pair.checked ? 2 : (prefs.speakers?.people === 2 ? 0 : prefs.speakers?.people);
+      resolve({ id: named, folder: location, people });
     }
     setBusy(false);
     field.oninput = () => { clearTimeout(timer); hint.textContent = help; };
@@ -617,7 +626,7 @@ async function stop(s) {
   }
   const recording = await chooseName(s.id, prefs.folder, saved?.title || '', s.callEnded);
   if (s.fault) { controls('idle'); await refresh(); status(s.fault + ' Доступная часть записи сохранена.'); return; }
-  try { await review(recording.id, recording.folder); } finally { await refresh(); }
+  try { await review(recording.id, recording.folder, recording.people); } finally { await refresh(); }
 }
 $('record').onclick = () => guarded(async () => {
   if (phase === 'recording') return stop(live);

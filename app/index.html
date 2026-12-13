@@ -25,8 +25,8 @@
 <label for="answer">Текст этой части</label><textarea id="answer" rows="5"></textarea><div class="row"><button id="accept">Сохранить часть</button><button id="later">Продолжить позже</button></div></section>
 <section class="card" id="voices"><h2>Говорящие</h2>
 <div class="row"><button id="editNames" hidden>Подписать участников</button>
-<button id="archiveAudio">Расшифровать старую запись</button><button id="archiveNames">Изменить имена в записи</button></div>
-<p class="muted">Для старой записи выберите её папку внутри «Аудио Sonat».</p></section>
+<button id="repairPair">Исправить на двоих</button><button id="archiveAudio">Расшифровать старую запись</button><button id="archiveNames">Изменить имена в записи</button></div>
+<p class="muted">«Исправить на двоих» использует готовый текст и WAV на Mac без расхода кредитов. Выберите папку встречи внутри «Аудио Sonat».</p></section>
 <section class="card" id="queue" hidden><h2>Ожидают расшифровки</h2><ul id="list"></ul></section>
 </main>
 <dialog id="settingsPanel" aria-labelledby="settingsTitle"><div class="sectionHead"><h2 id="settingsTitle">Настройки</h2><button id="closeSettings">Готово</button></div>
@@ -58,6 +58,7 @@
 <dialog id="namePanel" aria-labelledby="nameHeading"><form id="nameForm">
 <h2 id="nameHeading">Как назвать запись?</h2><label for="recordingName">Название</label>
 <input id="recordingName" type="text" maxlength="100" placeholder="Например, Планирование недели" autocomplete="off">
+<label class="check" id="pairChoice"><input type="checkbox" id="pairOnly"> Нас было двое</label>
 <div class="sectionHead"><label for="recordingFolder">Папка этой записи</label><button type="button" id="chooseRecordingFolder">Выбрать папку…</button></div>
 <output id="recordingFolder" aria-live="polite"></output>
 <p id="nameHint" class="muted" role="status"></p><div class="row"><button id="saveRecording" class="primary" type="submit">Сохранить</button>

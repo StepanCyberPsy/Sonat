@@ -404,3 +404,18 @@ test('speaker preferences and editing names use the completed dialog without ano
   assert.equal(options.format, 'md');
   assert.equal(options.enabled, true);
 });
+
+test('the two-person option in the name dialog applies to the current call', async () => {
+  let count;
+  const s = await studio('call', { automatic: true, overrides: {
+    transcribe: async (id, folder, people) => { count = people; return { file: 'Диалог.txt' }; }
+  } });
+  const stopping = s.element('record').onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(s.element('pairChoice').hidden, false);
+  s.element('pairOnly').checked = true;
+  s.element('pairOnly').onchange();
+  await s.element('nameForm').onsubmit({ preventDefault() {} });
+  await stopping;
+  assert.equal(count, 2);
+});
