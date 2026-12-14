@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, session, shell, safeStorage, clipbo
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
-const { recordingPeople, Recording, pendingRecordings, nextPart, savePart, sessionDir, nameRecording, cleanTitle, saveJSON } = require('./recordings.cjs');
+const { removePending, recordingPeople, Recording, pendingRecordings, nextPart, savePart, sessionDir, nameRecording, cleanTitle, saveJSON } = require('./recordings.cjs');
 
 const speakers = require('./speakers.cjs');
 const { transcribe, checkConnection } = require('./transcription.cjs');
@@ -164,6 +164,25 @@ async function setup() {
     const remaining = locations().filter(item => !matches(item, id, folder));
     if (remaining.length !== locations().length) await configure({ pendingLocations: remaining });
   }
+  handle('remove-pending', (id, folder) => exclusive('remove-pending', async () => {
+    checkLocation(id, folder);
+    const action = await removePending(folder, id, async dir => {
+      const { response } = await dialog.showMessageBox(win, {
+        message: 'Убрать запись из очереди?',
+        detail: dir + '\n\nМожно оставить аудио и сохранённые части расшифровки на Mac или переместить всю папку этой записи в Корзину.',
+        buttons: ['Убрать из очереди', 'Переместить в Корзину', 'Отмена'],
+        defaultId: 2, cancelId: 2
+      });
+      return ['dismiss', 'trash'][response];
+    }, dir => shell.trashItem(dir).catch(() => {
+      throw Error('Не удалось переместить папку в Корзину. Проверьте доступ к папке в Finder.');
+    }));
+    if (action) {
+      if (selection?.id === id && selection.folder === folder) selection = null;
+      await forgetLocation(id, folder).catch(() => {});
+    }
+    return action;
+  }));
   let selection;
   handle('recording-folder', (id, folder) => exclusive('choose-destination', async () => {
     checkLocation(id, folder);

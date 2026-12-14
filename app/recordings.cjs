@@ -148,6 +148,39 @@ async function exists(file) {
   catch (e) { if (e.code === 'ENOENT') return false; throw e; }
 }
 
+function isPending(names) {
+  return !names.includes('finished.json') && !names.includes('dismissed.json') && names.some(name => partPattern.test(name));
+}
+
+async function removePending(folder, id, confirm, trash) {
+  const dir = sessionDir(folder, id);
+  async function inspect() {
+    const stat = await fs.lstat(dir);
+    if (!stat.isDirectory() || !(await fs.lstat(path.dirname(dir))).isDirectory())
+      throw Error('Выберите папку записи без символических ссылок.');
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    if (!isPending(entries.map(entry => entry.name)) ||
+        !entries.some(entry => entry.isFile() && partPattern.test(entry.name)))
+      throw Error('Запись уже не ожидает расшифровки.');
+    return { stat, entries };
+  }
+  const before = await inspect();
+  const action = await confirm(dir);
+  if (action !== 'dismiss' && action !== 'trash') return null;
+  const { stat, entries } = await inspect();
+  if (stat.ino !== before.stat.ino || stat.dev !== before.stat.dev)
+    throw Error('Папка записи изменилась. Повторите выбор.');
+  if (action === 'dismiss') {
+    await saveJSON(path.join(dir, 'dismissed.json'), { dismissed: true });
+  } else {
+    const known = /^(?:part-\d{6}\.wav(?:\.json)?|participants\.json|speech-[a-f0-9]{64}\.json|\.DS_Store)$/;
+    if (entries.some(entry => !entry.isFile() || !known.test(entry.name)))
+      throw Error('В папке есть дополнительные файлы. Проверьте их в Finder или уберите запись только из очереди.');
+    await trash(dir);
+  }
+  return action;
+}
+
 async function pending(folder) {
   const root = path.join(folder, archive);
   if (!await exists(root)) return [];
@@ -156,8 +189,7 @@ async function pending(folder) {
   for (const entry of entries) {
     if (!entry.isDirectory() || !validSession(entry.name)) continue;
     const dir = sessionDir(folder, entry.name);
-    if (await exists(path.join(dir, 'finished.json'))) continue;
-    if ((await fs.readdir(dir)).some(name => partPattern.test(name))) result.push(entry.name);
+    if (isPending(await fs.readdir(dir))) result.push(entry.name);
   }
   return result.sort().reverse();
 }
@@ -186,7 +218,7 @@ async function pendingRecordings(folder, locations = []) {
     const dir = sessionDir(item.folder, item.id);
     try {
       const names = await fs.readdir(dir);
-      if (!names.includes('finished.json') && names.some(name => partPattern.test(name))) records.push({ id: item.id, folder: item.folder });
+      if (isPending(names)) records.push({ id: item.id, folder: item.folder });
     } catch (e) {
       // A disconnected or unavailable volume must not block other recordings.
       if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ESTALE', 'ENOTCONN'].includes(e.code)) throw e;
@@ -284,4 +316,4 @@ async function savePart(folder, id, name, text) {
   await saveJSON(cache, { text: text.trim() });
   return nextPart(folder, id);
 }
-module.exports = { recordingPeople, header, wavInfo, Recording, nameRecording, cleanTitle, pending, pendingRecordings, nextPart, savePart, sessionDir, saveJSON, PART_BYTES, RATE };
+module.exports = { removePending, recordingPeople, header, wavInfo, Recording, nameRecording, cleanTitle, pending, pendingRecordings, nextPart, savePart, sessionDir, saveJSON, PART_BYTES, RATE };
