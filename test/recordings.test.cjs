@@ -143,3 +143,19 @@ test('cross-volume move with an empty title stages audio before retiring the sou
   assert.deepEqual(await fs.readFile(path.join(dest, wav)), original);
   assert.deepEqual(await fs.readdir(path.dirname(r.dir)), []);
 });
+
+test('participant count follows just one recording across rename, move and retry', async t => {
+  const { recordingPeople } = require('../app/recordings.cjs');
+  const { folder, r } = await session(t);
+  await r.append(Buffer.alloc(100));
+  await r.finish();
+  await recordingPeople(folder, r.id, 3);
+  const target = path.join(folder, 'other');
+  await fs.mkdir(target);
+  const id = await nameRecording(folder, r.id, 'Test', target);
+  assert.equal(await recordingPeople(target, id), 3);
+  assert.deepEqual(await pendingRecordings(folder, [{folder:target, id}]), [{folder:target,id,people:3}]);
+  for (const n of [1, 13, 3.5, '3']) await assert.rejects(recordingPeople(target,id,n));
+  await recordingPeople(target, id, 0);
+  assert.equal(await recordingPeople(target, id), 0);
+});

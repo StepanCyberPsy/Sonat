@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, session, shell, safeStorage, clipbo
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
-const { Recording, pendingRecordings, nextPart, savePart, sessionDir, nameRecording, cleanTitle, saveJSON } = require('./recordings.cjs');
+const { recordingPeople, Recording, pendingRecordings, nextPart, savePart, sessionDir, nameRecording, cleanTitle, saveJSON } = require('./recordings.cjs');
 
 const speakers = require('./speakers.cjs');
 const { transcribe, checkConnection } = require('./transcription.cjs');
@@ -176,13 +176,14 @@ async function setup() {
     selection = { id, folder, target };
     return selection.target;
   }));
-  handle('name-recording', (id, title, folder, target) => exclusive('name', async () => {
+  handle('name-recording', (id, title, folder, target, people) => exclusive('name', async () => {
     checkLocation(id, folder);
     if (target !== folder && !(selection?.id === id && selection.folder === folder && selection.target === target))
       throw Error('Выберите папку в Finder.');
     let added;
     let named;
     try {
+      if (people !== undefined) await recordingPeople(folder, id, people);
       named = await nameRecording(folder, id, title, target, async next => {
         if (target === settings.folder || locations().some(item => matches(item, next, target))) return;
         await configure({ pendingLocations: [...locations(), { id: next, folder: target }] });
@@ -243,7 +244,26 @@ async function setup() {
   handle('speaker-options', options => exclusive('settings', () =>
     configure({ speakers: speakers.preferences(options) })));
   let lastTranscript;
-  async function automatic(id, folder, separate, people = settings.speakers?.people) {
+  let answerCount;
+  handle('answer-count', value => answerCount?.(value));
+  function askCount(found) {
+    showMainWindow();
+    return new Promise(resolve => {
+      const contents = win.webContents;
+      const cancel = () => answerCount?.(null);
+      answerCount = value => {
+        contents.removeListener('did-start-loading', cancel);
+        contents.removeListener('render-process-gone', cancel);
+        answerCount = undefined;
+        resolve(value);
+      };
+      contents.once('did-start-loading', cancel);
+      contents.once('render-process-gone', cancel);
+      contents.send('ask-count', found);
+    });
+  }
+  async function automatic(id, folder, separate, people) {
+    if (separate) people ??= (await recordingPeople(folder, id)) ?? settings.speakers?.people;
     const key = await savedKey();
     const options = speakers.preferences({ ...settings.speakers, people });
     function progress(i, n) {
@@ -255,17 +275,13 @@ async function setup() {
       const segments = await speakers.detect(parts, count);
       const found = speakers.participantCount(segments);
       if (count || found <= 4) return segments;
-      const buttons = ['Нас было двое', 'Указать число в настройках'];
-      if (found <= 12) buttons.push('Оставить ' + found);
-      const choice = await dialog.showMessageBox(win, {
-        message: 'Sonat различил голосов — ' + found,
-        detail: 'Если в разговоре было два человека, Sonat заново разделит голоса до отправки реплик в OpenAI.',
-        buttons, defaultId: 1, cancelId: 1
-      });
-      if (choice.response === 1) throw Error('Выберите число участников в «Настройки → Говорящие» и повторите обработку.');
-      if (choice.response === 2) return segments;
-      options.people = 2;
-      return speakers.detect(parts, 2);
+      const choice = await askCount(found);
+      if (choice === null) throw Error('Расшифровка отложена. Аудио сохранено.');
+      if (!Number.isInteger(choice) || choice < 2 || choice > 12) throw Error('Выберите от 2 до 12 участников.');
+      options.people = await recordingPeople(folder, id, choice);
+      if (choice === found) return segments;
+      progress(0, 0);
+      return speakers.detect(parts, choice);
     }
     const result = await speakers.recognize(folder, id, options, key, progress, analyze);
     lastTranscript = { id, folder };
@@ -296,10 +312,13 @@ async function setup() {
     }
     const answer = await dialog.showMessageBox(win, {
       message: 'Расшифровать запись по говорящим?', detail: id + '\nSonat отправит реплики из всей записи в OpenAI. Расходуются кредиты API.',
-      buttons: ['Нас было двое', 'По настройкам', 'Отмена'], cancelId: 2, defaultId: 2
+      buttons: ['Указать число участников', 'По настройкам', 'Отмена'], cancelId: 2, defaultId: 2
     });
     if (answer.response === 2) return null;
-    const result = await automatic(id, folder, true, answer.response === 0 ? 2 : undefined);
+    const count = answer.response === 0 ? await askCount(0) : settings.speakers?.people ?? 0;
+    if (count === null) return null;
+    if (answer.response === 0) await recordingPeople(folder, id, count);
+    const result = await automatic(id, folder, true, count);
     await forgetLocation(id, folder).catch(() => {});
     return { ...result, folder };
   }));

@@ -10,7 +10,7 @@ async function studio(mode, { systemAllowed = true, micError, missingLoopback = 
   const calls = [];
   const streams = [];
   function element(id) {
-    if (!elements.has(id)) elements.set(id, { value: '', dataset: {}, focus() {}, select() {}, getContext: () => ({clearRect(){},fillRect(){}}), showModal(){this.open=true;}, close(){this.open=false;this.onclose?.();}, classList: { toggle() {} }, replaceChildren() {}, append() {}, querySelectorAll: () => [] });
+    if (!elements.has(id)) elements.set(id, { value: '', dataset: {}, focus() {}, select() {}, getContext: () => ({clearRect(){},fillRect(){}}), showModal(){this.open=true;}, close(){this.open=false;this.onclose?.();}, classList: { toggle() {} }, children: [], replaceChildren() { this.children = []; }, append(...items) { this.children.push(...items); }, setAttribute(k,v) { this[k] = v; }, querySelectorAll: () => [] });
     return elements.get(id);
   }
   function source(kind) {
@@ -43,6 +43,7 @@ async function studio(mode, { systemAllowed = true, micError, missingLoopback = 
   }
   const listeners = {};
   const api = {
+    onAskCount: fn => { listeners.count = fn; },
     info: async () => ({ folder:'/test', pending:[], automatic, callDetection: true, callOffer: null, shortcut: 'Control+Alt+R', shortcutWanted: 'Control+Alt+R' }), onProgress() {}, onSettings() {}, onUpdate() {}, onShortcutError(){}, shortcutCapture: async () => {},
     nameRecording: async (id, title) => id + ' — ' + title,
     onCallEnded: fn => { listeners.ended = fn; },
@@ -412,10 +413,51 @@ test('the two-person option in the name dialog applies to the current call', asy
   } });
   const stopping = s.element('record').onclick();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(s.element('pairChoice').hidden, false);
-  s.element('pairOnly').checked = true;
-  s.element('pairOnly').onchange();
+  assert.equal(s.element('recordingCount').hidden, false);
+  s.element('recordingChoices').children[1].onclick();
   await s.element('nameForm').onsubmit({ preventDefault() {} });
   await stopping;
   assert.equal(count, 2);
+});
+
+test('21 detected voices can be corrected to three, another number or cancelled without changing defaults', async () => {
+  const answers = [];
+  const { listeners, element: el } = await studio('call', { start: false, overrides: {
+    answerCount: async value => answers.push(value),
+    speakerOptions: () => assert.fail('global preferences must stay untouched')
+  } });
+  listeners.count(21);
+  assert.match(el('countDetail').textContent, /21/);
+  assert.equal(el('continueCount').disabled, true);
+  el('countChoices').children[1].onclick();
+  await el('continueCount').onclick();
+  assert.equal(el('countPanel').open, false);
+  listeners.count(12);
+  assert.equal(el('continueCount').disabled, true);
+  const more = el('countChoices').children.at(-1);
+  more.value = '12';
+  more.onchange();
+  await el('continueCount').onclick();
+  listeners.count(5);
+  await el('cancelCount').onclick();
+  assert.deepEqual(answers, [3, 12, null]);
+});
+
+test('a queued recording can override the global count and cancel subsequent edits', async () => {
+  const saved = [];
+  const { element: el } = await studio('call', { start: false, overrides: {
+    info: async () => ({ automatic:true, speakers:{ people:2 }, pending:[{id:'id',folder:'/test',people:4}] }),
+    nameRecording: async (...args) => { saved.push(args); return 'id'; }
+  } });
+  const edit = () => el('list').children[0].children[1].onclick();
+  const task = edit();
+  assert.equal(el('recordingChoices').children[3]['aria-pressed'], 'true');
+  el('recordingChoices').children[2].onclick();
+  await el('nameForm').onsubmit({preventDefault(){}});
+  await task;
+  const again = edit();
+  el('recordingChoices').children[0].onclick();
+  el('keepName').onclick();
+  await again;
+  assert.deepEqual(saved, [['id','','/test','/test',3]]);
 });
