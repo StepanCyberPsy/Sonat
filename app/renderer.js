@@ -14,7 +14,7 @@ function status(text) {
 const phaseLabels = {
   idle: 'Готов к записи', starting: 'Подключение', recording: 'Идёт запись',
   naming: 'Запись сохранена', stopping: 'Сохранение', transcribing: 'Расшифровка', review: 'Запись сохранена',
-  settings: 'Настройки', choosing: 'Выбор папки'
+  settings: 'Настройки', choosing: 'Выбор папки', removing: 'Удаление из очереди'
 };
 function message(e) {
   return (e.message || String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
@@ -65,7 +65,20 @@ async function refresh() {
     const label = document.createElement('span');
     label.textContent = split < 0 ? date : id.slice(split + 3) + ' · ' + date;
     if (people && prefs.automatic && prefs.speakers?.enabled !== false) label.textContent += ' · Участников — ' + people;
-    li.append(label, rename, button);
+    const remove = document.createElement('button');
+    remove.textContent = 'Удалить…';
+    remove.className = 'removePending';
+    remove.setAttribute('aria-label', 'Удалить… ' + label.textContent);
+    remove.onclick = () => guarded(async () => {
+      if (phase !== 'idle') return;
+      controls('removing');
+      try {
+        const action = await api.removePending(id, folder);
+        if (action === 'dismiss') status('Запись убрана из очереди. Аудио осталось в папке «Аудио Sonat».');
+        if (action === 'trash') status('Папка записи перемещена в Корзину.');
+      } finally { controls('idle'); await refresh(); }
+    });
+    li.append(label, rename, button, remove);
     $('list').append(li);
   }
   $('queue').hidden = !prefs.pending.length;

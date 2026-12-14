@@ -159,3 +159,60 @@ test('participant count follows just one recording across rename, move and retry
   await recordingPeople(target, id, 0);
   assert.equal(await recordingPeople(target, id), 0);
 });
+
+test('dismissal survives rescanning and switching folders without touching audio or partial text', async t => {
+  const { removePending } = require('../app/recordings.cjs');
+  const { folder, r } = await session(t);
+  await r.append(Buffer.alloc(100));
+  await r.finish();
+  const other = await Recording.create(folder, 'mic');
+  await other.append(Buffer.alloc(20));
+  await other.finish();
+  const wav = path.join(r.dir, 'part-000001.wav');
+  const bytes = await fs.readFile(wav);
+  await fs.writeFile(wav + '.json', 'partial');
+  const trash = () => assert.fail('unexpected trash');
+  assert.equal(await removePending(folder, r.id, () => null, trash), null);
+  assert.equal((await pending(folder)).length, 2);
+  assert.equal(await removePending(folder, r.id, () => 'dismiss', trash), 'dismiss');
+  assert.deepEqual(await pending(folder), [other.id]);
+  assert.deepEqual(await pendingRecordings('', [{folder, id:r.id}]), []);
+  assert.deepEqual(await fs.readFile(wav), bytes);
+  assert.equal(await fs.readFile(wav + '.json','utf8'), 'partial');
+  await assert.rejects(removePending(folder, r.id, () => 'trash', trash), /не ожидает/);
+});
+
+test('trash targets only the chosen pending folder and never falls back to permanent deletion', async t => {
+  const { removePending } = require('../app/recordings.cjs');
+  const { folder, r } = await session(t);
+  await r.append(Buffer.alloc(100));
+  await r.finish();
+  const choose = () => 'trash';
+  await assert.rejects(removePending(folder, r.id, choose, async () => { throw Error('offline'); }), /offline/);
+  assert.deepEqual(await pending(folder), [r.id]);
+  const moved = path.join(folder, 'mock-trash');
+  const result = await removePending(folder, r.id, choose, async dir => {
+    assert.equal(dir, r.dir);
+    await fs.rename(dir, moved);
+  });
+  assert.equal(result, 'trash');
+  assert.deepEqual(await pending(folder), []);
+  assert.equal((await fs.stat(path.join(moved,'part-000001.wav'))).size, 144);
+});
+
+test('rejects extra files, stale confirmation and session links', async t => {
+  const { removePending } = require('../app/recordings.cjs');
+  const { folder, r } = await session(t);
+  await r.append(Buffer.alloc(100));
+  await r.finish();
+  const trash = () => assert.fail('unexpected trash');
+  await fs.writeFile(path.join(r.dir, 'notes.txt'), 'keep');
+  await assert.rejects(removePending(folder, r.id, () => 'trash', trash), /дополнительные/);
+  await assert.rejects(removePending(folder, r.id, async () => {
+    await fs.writeFile(path.join(r.dir,'finished.json'), '{}');
+    return 'dismiss';
+  }, trash), /не ожидает/);
+  const link = r.id + ' — Link';
+  await fs.symlink(r.dir, sessionDir(folder,link));
+  await assert.rejects(removePending(folder, link, () => 'trash', trash), /ссылок/);
+});

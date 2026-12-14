@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('sonat', {
   folder: () => ipcRenderer.invoke('folder'),
   showFolder: () => ipcRenderer.invoke('show-folder'),
   start: (mode, offerId) => ipcRenderer.invoke('start', mode, offerId),
+  removePending: (id, folder) => ipcRenderer.invoke('remove-pending', id, folder),
   recordingFolder: (id, folder) => ipcRenderer.invoke('recording-folder', id, folder),
   onAskCount: fn => ipcRenderer.on('ask-count', (_, found) => fn(found)),
   answerCount: count => ipcRenderer.invoke('answer-count', count),

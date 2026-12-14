@@ -461,3 +461,23 @@ test('a queued recording can override the global count and cancel subsequent edi
   await again;
   assert.deepEqual(saved, [['id','','/test','/test',3]]);
 });
+
+test('removal uses only the selected pending item, refreshes the queue and restores controls', async () => {
+  let pending = [{ id:'one',folder:'/test' }, { id:'two',folder:'/other' }];
+  const {element:el} = await studio('call', { start:false, overrides:{
+    info:async () => ({ folder:'/test',pending }),
+    removePending:async (id,folder) => {
+      assert.equal(id,'two');
+      assert.equal(folder,'/other');
+      assert.ok(el('record').disabled);
+      pending = pending.slice(0,1);
+      return 'dismiss';
+    }
+  }});
+  const remove = el('list').children[1].children[3];
+  assert.equal(remove.textContent,'Удалить…');
+  await remove.onclick();
+  assert.equal(el('list').children.length,1);
+  assert.match(el('status').textContent,/Аудио осталось/);
+  assert.equal(el('record').disabled,false);
+});

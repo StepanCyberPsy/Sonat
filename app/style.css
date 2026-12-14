@@ -73,3 +73,8 @@ textarea { resize: vertical; } [hidden] { display: none !important; }
 #continueCount::before { display: none; }
 #recordingCount p { margin: 0; }
 li span { min-width: 0; overflow-wrap: anywhere; }
+#list li { flex-wrap: wrap; justify-content: flex-start; gap: 8px; padding: 12px 0 4px; }
+#list li + li { border-top: 1px solid var(--line); }
+#list li span { flex-basis: 100%; font-weight: 550; }
+#list .removePending { margin-left: auto; color: #983b30; }
+@media (prefers-color-scheme: dark) { #list .removePending { color: #ffb4a8; } }
