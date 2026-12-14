@@ -162,6 +162,22 @@ async function pending(folder) {
   return result.sort().reverse();
 }
 
+async function recordingPeople(folder, id, value) {
+  const file = path.join(sessionDir(folder, id), 'participants.json');
+  const valid = n => n === 0 || (Number.isInteger(n) && n >= 2 && n <= 12);
+  if (value !== undefined) {
+    if (!valid(value)) throw Error('Выберите от 2 до 12 участников.');
+    await saveJSON(file, { people: value });
+    return value;
+  }
+  try {
+    const { people } = JSON.parse(await fs.readFile(file, 'utf8'));
+    if (valid(people)) return people;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+  }
+}
+
 // Additional locations contain only sessions explicitly moved in the save dialog.
 async function pendingRecordings(folder, locations = []) {
   const records = folder ? (await pending(folder)).map(id => ({ id, folder })) : [];
@@ -170,11 +186,15 @@ async function pendingRecordings(folder, locations = []) {
     const dir = sessionDir(item.folder, item.id);
     try {
       const names = await fs.readdir(dir);
-      if (!names.includes('finished.json') && names.some(name => partPattern.test(name))) records.push(item);
+      if (!names.includes('finished.json') && names.some(name => partPattern.test(name))) records.push({ id: item.id, folder: item.folder });
     } catch (e) {
       // A disconnected or unavailable volume must not block other recordings.
       if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ESTALE', 'ENOTCONN'].includes(e.code)) throw e;
     }
+  }
+  for (const item of records) {
+    const people = await recordingPeople(item.folder, item.id).catch(() => undefined);
+    if (people !== undefined) item.people = people;
   }
   return records.sort((a, b) => b.id.localeCompare(a.id));
 }
@@ -264,4 +284,4 @@ async function savePart(folder, id, name, text) {
   await saveJSON(cache, { text: text.trim() });
   return nextPart(folder, id);
 }
-module.exports = { header, wavInfo, Recording, nameRecording, cleanTitle, pending, pendingRecordings, nextPart, savePart, sessionDir, saveJSON, PART_BYTES, RATE };
+module.exports = { recordingPeople, header, wavInfo, Recording, nameRecording, cleanTitle, pending, pendingRecordings, nextPart, savePart, sessionDir, saveJSON, PART_BYTES, RATE };

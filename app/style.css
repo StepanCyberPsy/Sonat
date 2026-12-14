@@ -66,3 +66,10 @@ textarea { resize: vertical; } [hidden] { display: none !important; }
 #nameFields p { overflow-wrap: anywhere; }
 #voices .row { margin-top: 10px; }
 #exportNames::before { display: none; }
+.countPicker { margin-top: 15px; }
+.countPicker button { min-width: 40px; }
+.countPicker select { font: inherit; color: inherit; background: var(--btn); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.countPicker button[aria-pressed=true], .countPicker select.selected { background: var(--accent); color: var(--button-text); }
+#continueCount::before { display: none; }
+#recordingCount p { margin: 0; }
+li span { min-width: 0; overflow-wrap: anywhere; }

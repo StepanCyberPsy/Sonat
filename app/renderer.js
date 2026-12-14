@@ -47,7 +47,7 @@ async function refresh() {
   callOffer = prefs.callOffer || null;
   showCallOffer();
   $('list').replaceChildren();
-  for (const { id, folder } of prefs.pending) {
+  for (const { id, folder, people } of prefs.pending) {
     const li = document.createElement('li');
     const button = document.createElement('button');
     button.textContent = 'Расшифровать';
@@ -56,12 +56,16 @@ async function refresh() {
     const base = split < 0 ? id : id.slice(0, split);
     const date = base.replace(/^Sonat /, '').slice(0,-9);
     const rename = document.createElement('button');
-    rename.textContent = 'Название и папка';
+    rename.textContent = prefs.automatic && prefs.speakers?.enabled !== false
+      ? 'Участники и папка' : 'Название и папка';
     rename.onclick = () => guarded(async () => {
-      try { await chooseName(id, folder, split < 0 ? '' : id.slice(split + 3), false, true); }
+      try { await chooseName(id, folder, split < 0 ? '' : id.slice(split + 3), false, true, people); }
       finally { controls('idle'); await refresh(); }
     });
-    li.append(split < 0 ? date : id.slice(split + 3) + ' · ' + date, rename, button);
+    const label = document.createElement('span');
+    label.textContent = split < 0 ? date : id.slice(split + 3) + ' · ' + date;
+    if (people && prefs.automatic && prefs.speakers?.enabled !== false) label.textContent += ' · Участников — ' + people;
+    li.append(label, rename, button);
     $('list').append(li);
   }
   $('queue').hidden = !prefs.pending.length;
@@ -536,7 +540,54 @@ api.onCallEnded(id => {
   if (phase === 'recording') guarded(() => stop(live));
 });
 
-function chooseName(id, folder, suggested, ended, editing = false) {
+function countPicker(row, initial, change, allowAuto) {
+  row.replaceChildren();
+  const buttons = new Map();
+  const more = document.createElement('select');
+  more.setAttribute('aria-label', 'Другое число участников');
+  for (const n of [0, 6, 7, 8, 9, 10, 11, 12]) {
+    const option = document.createElement('option');
+    option.value = String(n);
+    option.textContent = n ? String(n) : 'Другое';
+    option.disabled = !n;
+    more.append(option);
+  }
+  function show(value) {
+    for (const [n, button] of buttons) button.setAttribute('aria-pressed', String(n === value));
+    more.value = String(value > 5 ? value : 0);
+    more.classList.toggle('selected', value > 5);
+  }
+  function choose(value) { show(value); change(value); }
+  for (const n of allowAuto ? [0, 2, 3, 4, 5] : [2, 3, 4, 5]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = n ? String(n) : 'Авто';
+    button.onclick = () => choose(n);
+    buttons.set(n, button);
+    row.append(button);
+  }
+  more.onchange = () => choose(Number(more.value));
+  row.append(more);
+  show(initial);
+}
+api.onAskCount(found => {
+  const panel = $('countPanel'), next = $('continueCount');
+  let count = null;
+  $('countDetail').textContent = found ? 'Sonat различил голосов — ' + found + '. Уточните число перед расшифровкой.' : '';
+  next.disabled = true;
+  countPicker($('countChoices'), null, n => { count = n; next.disabled = false; }, false);
+  function finish(value) {
+    if (!panel.open) return;
+    panel.close();
+    return guarded(() => api.answerCount(value));
+  }
+  next.onclick = () => count && finish(count);
+  $('cancelCount').onclick = () => finish(null);
+  panel.oncancel = event => { event.preventDefault(); finish(null); };
+  panel.showModal();
+});
+
+function chooseName(id, folder, suggested, ended, editing = false, previous) {
   controls('naming');
   const panel = $('namePanel'), field = $('recordingName'), hint = $('nameHint');
   const picker = $('chooseRecordingFolder'), path = $('recordingFolder');
@@ -544,9 +595,9 @@ function chooseName(id, folder, suggested, ended, editing = false) {
   field.value = suggested || '';
   field.placeholder = fallback;
   path.textContent = folder;
-  const pair = $('pairOnly');
-  $('pairChoice').hidden = editing || !prefs.automatic || prefs.speakers?.enabled === false;
-  pair.checked = prefs.speakers?.people === 2;
+  const counts = $('recordingCount');
+  counts.hidden = !prefs.automatic || prefs.speakers?.enabled === false;
+  let people = previous;
   const help = 'В выбранной папке появится текст, а в подпапке «Аудио Sonat» — звук.';
   hint.textContent = editing ? help : (ended ? 'Звонок завершён. ' : '') + 'Через 20 секунд Sonat сохранит запись с предложенным названием в указанной папке.';
   panel.showModal();
@@ -555,17 +606,19 @@ function chooseName(id, folder, suggested, ended, editing = false) {
   return new Promise(resolve => {
     let busy = false, target = folder;
     const timer = editing ? null : setTimeout(() => save(suggested, folder), 20000);
-    pair.onchange = () => {
+    const row = $('recordingChoices');
+    row.onpointerdown = row.onfocusin = () => { clearTimeout(timer); hint.textContent = help; };
+    countPicker(row, previous ?? prefs.speakers?.people ?? 0, n => {
       clearTimeout(timer);
-      hint.textContent = pair.checked ? 'Sonat разделит разговор на два голоса.' : help;
-    };
+      people = n;
+      hint.textContent = help;
+    }, true);
     function setBusy(value) {
       busy = value;
-      for (const control of [field, pair, picker, $('saveRecording'), $('keepName')]) control.disabled = value;
+      for (const control of [field, counts, picker, $('saveRecording'), $('keepName')]) control.disabled = value;
     }
     function finish(named, location) {
       panel.close();
-      const people = pair.checked ? 2 : (prefs.speakers?.people === 2 ? 0 : prefs.speakers?.people);
       resolve({ id: named, folder: location, people });
     }
     setBusy(false);
@@ -588,7 +641,7 @@ function chooseName(id, folder, suggested, ended, editing = false) {
       setBusy(true);
       try {
         hint.textContent = 'Сохраняю запись…';
-        const named = await api.nameRecording(id, title, folder, location);
+        const named = await api.nameRecording(id, title, folder, location, people);
         finish(named, location);
       } catch (e) {
         hint.textContent = 'Не удалось сохранить изменения. ' + message(e) + ' Исходная запись доступна в ' + folder;
@@ -597,7 +650,7 @@ function chooseName(id, folder, suggested, ended, editing = false) {
       } finally { setBusy(false); }
     }
     $('keepName').textContent = editing ? 'Отмена' : 'Оставить как есть';
-    $('keepName').onclick = () => save(suggested, folder);
+    $('keepName').onclick = () => { if (!busy) return editing ? finish(id, folder) : save(suggested, folder); };
     $('nameForm').onsubmit = event => { event.preventDefault(); return save(field.value, target); };
     panel.oncancel = event => { event.preventDefault(); $('keepName').onclick(); };
   });
